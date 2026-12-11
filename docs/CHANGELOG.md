@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.20.0] - 2026-12-11
+
+### Removed
+- **Stripped unused SaaS, Postgres, S3, and gateway leftovers**: Removed `backend/auth.py` (`HmacMiddleware`), `/api/internal/*` routes, `_post_usage_event`, `backend/jobqueue/procrastinate.py`, `backend/blob/s3.py`, `backend/search/pg_fts.py`, `scripts/postgres-init/`, and unused `boto3`/`procrastinate`/`psycopg` dependencies. Split dev/build dependencies (`pytest`, `pytest-asyncio`, `pyinstaller`) into `backend/requirements-dev.txt`. Whisker now runs on one unified SQLite + local-storage backend across Windows, macOS, and Docker.
+
+### Changed
+- **Single-container self-hosted Docker stack**: Replaced the multi-service Postgres/MinIO/worker `docker-compose.yml` with a single `whisker` service backed by SQLite and persistent named volumes (`whisker_data`, `whisker_models`), non-root `USER whisker`, `/api/about` `HEALTHCHECK`, Linux pip CUDA `ldconfig` registration, and `faster_whisper.download_model` model baking loaded via `WHISPER_MODEL_DIR`. Added a `backend-linux` (`ubuntu-latest`) pytest job in `.github/workflows/ci.yml`.
+- **Faster transcript library loading**: Optimized `db.list_transcripts()` with `selectinload(Transcript.tags)` and deferred body columns (2 SQL queries instead of 201), and removed unused `word_timestamps=True` overhead in `transcribe.py`.
+
+### Fixed
+- **Visual transcripts, Gemini Studio cleanup, and settings defaults**: Made `visual_export.py` manifest writes atomic with per-transcript `RLock` + `_deleting` guards, switched `scene_candidates` to keyframe-only scanning (`skip_frame = "NONKEY"`), fixed seek `stream.start_time` offsets, rounded JPEG dimensions to even integers, included final-bucket `ts == duration`, and shut down `_executor` on exit. Shielded `gemini_media.py` cancel cleanup with `anyio.CancelScope(shield=True)`, forwarded `422`/`504` statuses, unified upload extension allowlists, moved Keychain reads off the event loop in `ask_media`, added `shutil.copy2` fallback on `studio_media.py` hardlink errors, added `_preload_lock` around `/api/model-preload`, and fixed `Settings.load()` first-run defaults and env overrides.
+
 ## [0.19.3] - 2026-12-11
 
 ### Changed

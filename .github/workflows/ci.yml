@@ -33,7 +33,22 @@ jobs:
         run: |
           (Get-Content backend/requirements.txt) -notmatch '^nvidia-' | Set-Content requirements-ci.txt
           python -m pip install --upgrade pip
-          python -m pip install -r requirements-ci.txt
+          python -m pip install -r requirements-ci.txt -r backend/requirements-dev.txt
+      - name: Run pytest
+        run: python -m pytest backend/tests
+
+  backend-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python dependencies (CPU)
+        run: |
+          grep -v '^nvidia-' backend/requirements.txt > requirements-ci.txt
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-ci.txt -r backend/requirements-dev.txt
       - name: Run pytest
         run: python -m pytest backend/tests
 
@@ -59,7 +74,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt
+          python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
       - name: Run pytest
         run: python -m pytest backend/tests
       - name: Build Avalonia desktop shell

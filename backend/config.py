@@ -34,36 +34,42 @@ else:
 
 # One-time rename: if legacy data exists and new doesn't, move it.
 if _LEGACY_APP_DATA.exists() and not APP_DATA.exists():
-    _LEGACY_APP_DATA.rename(APP_DATA)
+    try:
+        _LEGACY_APP_DATA.rename(APP_DATA)
+    except OSError:
+        pass
 
 APP_DATA.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = APP_DATA / "transcripts.db"
 
-# SQLAlchemy URL. Defaults to the existing SQLite file; overridable for tests
-# or for future self-host/hosted deploys (postgresql://...).
+# SQLAlchemy URL. Defaults to the local SQLite database; overridable for tests.
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
     f"sqlite:///{DB_PATH.as_posix()}",
 )
 
-MODEL_CACHE = APP_DATA / "models"
+MODEL_CACHE = (
+    Path(os.environ["WHISPER_MODEL_DIR"])
+    if os.environ.get("WHISPER_MODEL_DIR")
+    else APP_DATA / "models"
+)
 AUDIO_CACHE = APP_DATA / "audio"
 VISUAL_CACHE = APP_DATA / "visuals"
-MODEL_CACHE.mkdir(exist_ok=True)
-AUDIO_CACHE.mkdir(exist_ok=True)
-VISUAL_CACHE.mkdir(exist_ok=True)
+MODEL_CACHE.mkdir(parents=True, exist_ok=True)
+AUDIO_CACHE.mkdir(parents=True, exist_ok=True)
+VISUAL_CACHE.mkdir(parents=True, exist_ok=True)
 
-# Blob store URL. Defaults to the existing local audio cache dir.
+# Blob store URL. Defaults to the local audio cache dir.
 BLOB_URL = os.environ.get(
     "BLOB_URL",
     f"file:///{AUDIO_CACHE.as_posix()}",
 )
 
-# Whisper
-WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "large-v3")
-WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cuda")
-WHISPER_COMPUTE = os.environ.get("WHISPER_COMPUTE", "float16")
+# Whisper defaults (honored by Settings.load() on first run when set via env)
+WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
+WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")
+WHISPER_COMPUTE = os.environ.get("WHISPER_COMPUTE", "int8_float16")
 
 # Server
 HOST = "127.0.0.1"

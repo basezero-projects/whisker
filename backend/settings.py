@@ -47,11 +47,10 @@ class Settings:
     @classmethod
     def load(cls) -> "Settings":
         if not _SETTINGS_PATH.exists():
-            # Migration: if legacy env vars are set, honor them on first run.
             return cls(
-                model=config.WHISPER_MODEL if config.WHISPER_MODEL != "large-v3" else cls.model,
-                device=config.WHISPER_DEVICE if config.WHISPER_DEVICE != "cuda" else "auto",
-                compute=config.WHISPER_COMPUTE,
+                model=os.environ.get("WHISPER_MODEL") or cls.model,
+                device=os.environ.get("WHISPER_DEVICE") or cls.device,
+                compute=os.environ.get("WHISPER_COMPUTE") or cls.compute,
             )
         try:
             data = json.loads(_SETTINGS_PATH.read_text())

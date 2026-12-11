@@ -500,7 +500,6 @@ def _transcribe_file_in_process(
         beam_size=5,
         vad_filter=True,
         initial_prompt=INITIAL_PROMPT,
-        word_timestamps=True,
     )
     segments = []
     text_parts = []
@@ -509,13 +508,7 @@ def _transcribe_file_in_process(
     last_emit_at = 0.0
     for seg in segments_iter:
         corrected = apply_corrections(seg.text)
-        seg_dict: dict = {"start": seg.start, "end": seg.end, "text": corrected}
-        if getattr(seg, "words", None):
-            seg_dict["words"] = [
-                {"start": w.start, "end": w.end, "text": w.word}
-                for w in seg.words
-            ]
-        segments.append(seg_dict)
+        segments.append({"start": seg.start, "end": seg.end, "text": corrected})
         text_parts.append(corrected)
         if (transcript_id is not None or pct_cb is not None) and total > 0:
             pct = max(0.0, min(1.0, seg.end / total))

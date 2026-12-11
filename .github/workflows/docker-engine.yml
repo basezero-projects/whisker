@@ -28,11 +28,13 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/basezero-projects/whisker-engine
+          flavor: |
+            latest=auto
           tags: |
             type=ref,event=branch
+            type=raw,value=edge,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
 
       - uses: docker/build-push-action@v6
         with:
@@ -40,9 +42,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # main-branch builds skip the 3GB weight download for speed; tagged
+          # main-branch builds skip the model weight download for speed; tagged
           # releases bake weights in for zero-cold-start self-host images.
           build-args: |
             BAKE_MODEL=${{ startsWith(github.ref, 'refs/tags/v') && '1' || '0' }}
+            WHISKER_VERSION=${{ startsWith(github.ref, 'refs/tags/v') && steps.meta.outputs.version || 'edge' }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=min

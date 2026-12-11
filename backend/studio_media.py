@@ -145,6 +145,13 @@ def play_original(session_id: int):
                         headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"})
 
 
+def _link_or_copy(source: Path, target: Path) -> None:
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+
+
 def _open_lease(session_id):
     with _lock:
         source = _original(session_id)
@@ -152,7 +159,7 @@ def _open_lease(session_id):
         directory = tempfile.TemporaryDirectory(prefix=_LEASE_PREFIX, dir=config.APP_DATA)
         try:
             link = Path(directory.name) / source.name
-            os.link(source, link)
+            _link_or_copy(source, link)
         except BaseException:
             _close_lease(directory)
             raise
@@ -218,7 +225,7 @@ def transcribe_original(session_id: int):
             # takes a copy that is being made for one nothing uses.
             db.set_source_path(tid, str(path))
             if not path.exists():
-                os.link(source, path)
+                _link_or_copy(source, path)
             jobqueue.enqueue("transcribe.file", {"transcript_id": tid, "path": str(path), "title": title})
         except Exception:
             # Deleting the row also removes the copy.

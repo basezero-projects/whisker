@@ -139,7 +139,7 @@ jobs:
           WHISKER_REQUIRE_CUDA: "1"
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt
+          python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
           python -m PyInstaller --noconfirm `
             --distpath build/_pyinstaller-dist `
             --workpath build/_pyinstaller-work `
@@ -196,7 +196,7 @@ jobs:
       - name: Install Python dependencies and build macOS engine sidecar
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements.txt
+          python -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
           python -m PyInstaller --noconfirm \
             --distpath build/_pyinstaller-dist \
             --workpath build/_pyinstaller-work \

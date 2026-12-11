@@ -26,7 +26,7 @@ _CUE_RE = re.compile(
 )
 _VIDEO_EXTENSIONS = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v"}
 _locks_guard = threading.Lock()
-_locks: dict[int, threading.Lock] = {}
+_locks: dict[int, threading.RLock] = {}
 _dispatch_lock = threading.Lock()
 _executor: Optional[ThreadPoolExecutor] = None
 _futures: dict[int, Future] = {}
@@ -43,9 +43,9 @@ class _CancelledVisual(RuntimeError):
     pass
 
 
-def _lock_for(tid: int) -> threading.Lock:
+def _lock_for(tid: int) -> threading.RLock:
     with _locks_guard:
-        return _locks.setdefault(tid, threading.Lock())
+        return _locks.setdefault(tid, threading.RLock())
 
 
 def visual_dir(tid: int) -> Path:
@@ -60,13 +60,30 @@ def _status(status: str = "none", **extra) -> dict:
     return {"status": status, "phase": None, "error": None, "images": [], "warning": None, **extra}
 
 
+def _write_json_atomic(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="manifest-",
+            suffix=".tmp",
+            dir=path.parent,
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            handle.write(json.dumps(data, ensure_ascii=False, indent=2))
+            handle.flush()
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
 def _write_manifest(tid: int, data: dict) -> dict:
-    root = visual_dir(tid)
-    root.mkdir(parents=True, exist_ok=True)
-    path = manifest_path(tid)
-    temp_path = path.with_suffix(".tmp")
-    temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(temp_path, path)
+    _write_json_atomic(manifest_path(tid), data)
     return data
 
 
@@ -82,11 +99,19 @@ def read_manifest(tid: int) -> dict:
 
 
 def mark_pending(tid: int) -> dict:
-    return _write_manifest(tid, _status("pending", phase="waiting", generation=uuid.uuid4().hex))
+    with _lock_for(tid):
+        with _dispatch_lock:
+            if tid in _deleting:
+                return _status()
+        return _write_manifest(tid, _status("pending", phase="waiting", generation=uuid.uuid4().hex))
 
 
 def mark_error(tid: int, message: str) -> dict:
-    return _write_manifest(tid, _status("error", error=message[:2000]))
+    with _lock_for(tid):
+        with _dispatch_lock:
+            if tid in _deleting:
+                return _status()
+        return _write_manifest(tid, _status("error", error=message[:2000]))
 
 
 def recover_interrupted() -> int:
@@ -97,9 +122,7 @@ def recover_interrupted() -> int:
             if data.get("status") not in ("pending", "processing"):
                 continue
             data.update(status="error", phase=None, error="Visual processing was interrupted. Generate it again to retry.")
-            temp_path = path.with_suffix(".tmp")
-            temp_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(temp_path, path)
+            _write_json_atomic(path, data)
             count += 1
         except (OSError, json.JSONDecodeError):
             continue
@@ -132,6 +155,19 @@ def _visual_executor() -> ThreadPoolExecutor:
     return _executor
 
 
+def shutdown() -> None:
+    global _executor
+    with _dispatch_lock:
+        executor = _executor
+        _executor = None
+        for cancel_event in _cancel_events.values():
+            cancel_event.set()
+        _cancel_events.clear()
+        _futures.clear()
+    if executor is not None:
+        executor.shutdown(wait=False, cancel_futures=True)
+
+
 def _forget_future(tid: int, future: Future) -> None:
     with _dispatch_lock:
         if _futures.get(tid) is future:
@@ -153,29 +189,34 @@ def _forget_future(tid: int, future: Future) -> None:
 
 def dispatch(tid: int) -> dict:
     future: Optional[Future] = None
-    with _dispatch_lock:
-        if tid in _deleting:
-            return read_manifest(tid)
-        active = _futures.get(tid)
-        if active is not None and not active.done():
-            return read_manifest(tid)
-        state = read_manifest(tid)
-        if state["status"] == "done":
-            return state
-        if state["status"] not in ("pending", "processing"):
-            state = mark_pending(tid)
-        if sum(not item.done() for item in _futures.values()) >= _MAX_INFLIGHT:
-            return state
-        cancel_event = threading.Event()
-        try:
-            future = _visual_executor().submit(
-                generate, tid, require_pending=True,
-                generation=state.get("generation"), cancel_event=cancel_event,
-            )
-        except Exception as exc:
-            return mark_error(tid, f"Visual processing could not start: {exc}")
-        _futures[tid] = future
-        _cancel_events[tid] = cancel_event
+    with _lock_for(tid):
+        with _dispatch_lock:
+            if tid in _deleting:
+                return _status()
+            active = _futures.get(tid)
+            if active is not None and not active.done():
+                return read_manifest(tid)
+            state = read_manifest(tid)
+            if state["status"] == "done":
+                return state
+            if state["status"] not in ("pending", "processing"):
+                state = _write_manifest(
+                    tid, _status("pending", phase="waiting", generation=uuid.uuid4().hex)
+                )
+            if sum(not item.done() for item in _futures.values()) >= _MAX_INFLIGHT:
+                return state
+            cancel_event = threading.Event()
+            try:
+                future = _visual_executor().submit(
+                    generate, tid, require_pending=True,
+                    generation=state.get("generation"), cancel_event=cancel_event,
+                )
+            except Exception as exc:
+                return _write_manifest(
+                    tid, _status("error", error=f"Visual processing could not start: {exc}"[:2000])
+                )
+            _futures[tid] = future
+            _cancel_events[tid] = cancel_event
     future.add_done_callback(lambda completed, transcript_id=tid: _forget_future(transcript_id, completed))
     return state
 
@@ -228,6 +269,7 @@ def scene_candidates(source: Path, cancel_event: Optional[threading.Event] = Non
         if not streams:
             raise VisualExportError("This source has no video track to capture.")
         stream = streams[0]
+        stream.codec_context.skip_frame = "NONKEY"
         duration = float(stream.duration * stream.time_base) if stream.duration else 0.0
         sample_step = max(3.0, duration / 240.0) if duration else 3.0
         next_sample = 0.0
@@ -259,7 +301,10 @@ def select_candidates(candidates: Iterable[dict], segments: list[dict], duration
     picked: list[dict] = []
     for bucket in range(limit):
         start, end = bucket * bucket_size, (bucket + 1) * bucket_size
-        options = [item for item in pool if start <= float(item["timestamp"]) < end]
+        if bucket == limit - 1:
+            options = [item for item in pool if start <= float(item["timestamp"]) <= end]
+        else:
+            options = [item for item in pool if start <= float(item["timestamp"]) < end]
         if not options:
             continue
         center = (start + end) / 2.0
@@ -279,8 +324,10 @@ def select_candidates(candidates: Iterable[dict], segments: list[dict], duration
 def _write_jpeg(frame, output: Path) -> None:
     width, height = frame.width, frame.height
     if width > 1920:
-        height = max(2, int(round(height * 1920 / width)) // 2 * 2)
+        height = int(round(height * 1920 / width))
         width = 1920
+    width = max(2, width & ~1)
+    height = max(2, height & ~1)
     destination = av.open(str(output), mode="w", format="image2")
     try:
         stream = destination.add_stream("mjpeg", rate=1)
@@ -329,7 +376,8 @@ def _extract_images(source: Path, selected: list[dict], root: Path, tid: int,
             if cancel_event is not None and cancel_event.is_set():
                 raise _CancelledVisual()
             target = float(item["timestamp"])
-            container.seek(max(0, int(target / float(stream.time_base))), stream=stream, backward=True)
+            seek_pts = (stream.start_time or 0) + max(0, int(target / float(stream.time_base)))
+            container.seek(seek_pts, stream=stream, backward=True)
             captured = None
             for frame in container.decode(stream):
                 captured = frame

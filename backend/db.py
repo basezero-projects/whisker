@@ -1,16 +1,18 @@
-"""SQLite persistence for transcripts — SQLAlchemy-backed, same public API as before.
+"""SQLite persistence for transcripts, SQLAlchemy-backed with dict return values.
 
-Every function returns dicts (not ORM instances) so existing callers in
-main.py / transcribe.py / mcp_server.py / claude.py continue to work unchanged.
+Every function returns dicts (not ORM instances) so callers in
+main.py / transcribe.py / mcp_server.py / claude.py stay decoupled from sessions.
 """
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select, text, func, delete, update, desc
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import defer, selectinload
 
 from backend import config
-from backend.database import SessionLocal, engine, run_migrations
+from backend.database import SessionLocal, run_migrations
 from backend.models import (
     Transcript,
     Tag,
@@ -19,16 +21,6 @@ from backend.models import (
     ClaudeRequest,
     Segment,
 )
-
-
-def _portable_insert(table_class):
-    """Return the dialect-correct insert() builder so .on_conflict_do_nothing()
-    works on both SQLite and Postgres."""
-    if engine.dialect.name == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert
-    else:
-        from sqlalchemy.dialects.sqlite import insert
-    return insert(table_class)
 
 
 def _local_org_id(s) -> int:
@@ -131,9 +123,9 @@ def set_source_path(tid: int, path: str):
     """Record an absolute filesystem path for a dropped-file transcript.
 
     Dropped files live outside the blob cache, so we keep their absolute path
-    in a dedicated column — blob_key stays NULL for these rows. That separation
-    lets us cleanly distinguish managed cache files (safe to delete) from
-    user-owned files we must not touch.
+    in a dedicated column while blob_key stays NULL. That separation lets us
+    cleanly distinguish managed cache files (safe to delete) from user-owned
+    files we must not touch.
     """
     with SessionLocal() as s:
         s.execute(
@@ -142,10 +134,6 @@ def set_source_path(tid: int, path: str):
             )
         )
         s.commit()
-
-
-# Backward-compat alias — older callers may still use set_audio_path.
-set_audio_path = set_blob_key
 
 
 def get_all_blob_keys() -> set[str]:
@@ -162,10 +150,6 @@ def get_all_source_paths() -> set[str]:
             select(Transcript.source_path).where(Transcript.source_path.isnot(None))
         ).all()
         return {r[0] for r in rows if r[0]}
-
-
-# Backward-compat alias.
-get_all_audio_paths = get_all_blob_keys
 
 
 def set_title(tid: int, title: str):
@@ -254,9 +238,40 @@ def get_transcript(tid: int) -> Optional[dict]:
 def list_transcripts(limit: int = 100) -> list[dict]:
     with SessionLocal() as s:
         rows = s.execute(
-            select(Transcript).order_by(desc(Transcript.created_at), desc(Transcript.id)).limit(limit)
+            select(Transcript)
+            .options(
+                selectinload(Transcript.tags),
+                defer(Transcript.text),
+                defer(Transcript.segments),
+                defer(Transcript.structure),
+            )
+            .order_by(desc(Transcript.created_at), desc(Transcript.id))
+            .limit(limit)
         ).scalars().all()
-        return [_hydrate_with_tags(s, r) for r in rows]
+        return [_serialize_summary(r) for r in rows]
+
+
+def _serialize_summary(row: Transcript) -> dict:
+    tags = [{"id": t.id, "name": t.name} for t in sorted(row.tags, key=lambda t: t.name.lower())]
+    return {
+        "id": row.id,
+        "url": row.url,
+        "title": row.title,
+        "status": row.status,
+        "phase": row.phase,
+        "text": None,
+        "segments": None,
+        "duration": row.duration,
+        "structure": None,
+        "error": row.error,
+        "blob_key": row.blob_key,
+        "source_path": row.source_path,
+        "audio_path": None,
+        "progress": row.progress,
+        "created_at": row.created_at.strftime("%Y-%m-%d %H:%M:%S") if row.created_at else None,
+        "updated_at": row.updated_at.strftime("%Y-%m-%d %H:%M:%S") if row.updated_at else None,
+        "tags": tags,
+    }
 
 
 def list_errored_transcripts() -> list[dict]:
@@ -359,21 +374,6 @@ def search_transcripts(query: str, limit: int = 40) -> list[dict]:
         return driver.search(s, query, limit)
 
 
-def _tags_for_ids(s, ids: list[int]) -> dict[int, list[dict]]:
-    if not ids:
-        return {}
-    rows = s.execute(
-        select(TranscriptTag.transcript_id, Tag.id, Tag.name)
-        .join(Tag, Tag.id == TranscriptTag.tag_id)
-        .where(TranscriptTag.transcript_id.in_(ids))
-        .order_by(Tag.name)
-    ).all()
-    out: dict[int, list[dict]] = {}
-    for tid, tag_id, tag_name in rows:
-        out.setdefault(tid, []).append({"id": tag_id, "name": tag_name})
-    return out
-
-
 # ---- Tags --------------------------------------------------------------------
 
 
@@ -402,7 +402,7 @@ def create_tag(name: str) -> dict:
         ).scalar_one_or_none()
         if existing is None:
             s.execute(
-                _portable_insert(Tag)
+                sqlite_insert(Tag)
                 .values(name=name, org_id=_local_org_id(s))
                 .on_conflict_do_nothing()
             )
@@ -435,7 +435,7 @@ def set_transcript_tags(transcript_id: int, tag_ids: list[int]):
         s.execute(delete(TranscriptTag).where(TranscriptTag.transcript_id == transcript_id))
         for tag_id in set(tag_ids):
             s.execute(
-                _portable_insert(TranscriptTag)
+                sqlite_insert(TranscriptTag)
                 .values(transcript_id=transcript_id, tag_id=tag_id)
                 .on_conflict_do_nothing()
             )
@@ -446,7 +446,7 @@ def add_tag_to_transcript(transcript_id: int, tag_id: int) -> None:
     """Attach one tag atomically without clobbering concurrent tag edits."""
     with SessionLocal() as s:
         s.execute(
-            _portable_insert(TranscriptTag)
+            sqlite_insert(TranscriptTag)
             .values(transcript_id=transcript_id, tag_id=tag_id)
             .on_conflict_do_nothing()
         )
@@ -512,7 +512,7 @@ def apply_rules_to_transcript(transcript_id: int) -> list[int]:
                 continue
             if rule.keyword.lower() in haystack:
                 s.execute(
-                    _portable_insert(TranscriptTag)
+                    sqlite_insert(TranscriptTag)
                     .values(transcript_id=transcript_id, tag_id=rule.tag_id)
                     .on_conflict_do_nothing()
                 )

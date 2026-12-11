@@ -63,7 +63,7 @@ flowchart LR
     UI["Avalonia 12 Desktop Shell (.NET 10)<br/>or Browser / Phone (Docker)"]
     API["FastAPI Engine (Python 3.11+)<br/>React 18 + Vite UI"]
     W["faster-whisper (CUDA / CPU)<br/>+ yt-dlp + ffmpeg"]
-    DB[("SQLite WAL + FTS5<br/>(or Postgres + S3)")]
+    DB[("SQLite WAL + FTS5")]
     AI["Ask Claude (claude CLI)<br/>Studio (BYOK Gemini)"]
     MCP["MCP Server (stdio)<br/>Claude Code / MCP Clients"]
 
@@ -78,7 +78,7 @@ flowchart LR
 - `frontend/`: React 18 + Vite 5 + Tailwind CSS 4 UI, bundled into `frontend/dist/` and served by FastAPI.
 - `backend/`: Python 3.11+ FastAPI engine (`faster-whisper`, `yt-dlp`, SQLAlchemy 2.0 + Alembic + SQLite FTS5), CLI (`backend.cli`), and MCP server (`backend.mcp_server`).
 - `build/`: PyInstaller spec (`build/whisker-engine.spec`) for packaging the standalone `whisker-engine.exe` sidecar.
-- `Dockerfile` and `docker-compose.yml`: Multi-stage self-hosted container build (React UI + FastAPI engine + worker + Postgres + MinIO).
+- `Dockerfile` and `docker-compose.yml`: Single-container self-hosted build (React UI + FastAPI engine + SQLite with persistent volumes).
 
 ## Prerequisites
 
@@ -91,11 +91,11 @@ flowchart LR
 
 ## Run in development
 
-1. Set up the Python backend:
+1. Set up the Python backend (add `-r backend/requirements-dev.txt` for tests and PyInstaller builds):
 
 ```powershell
 python -m venv backend/.venv
-backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 ```
 
 If you are on a CPU-only machine and want to skip downloading the NVIDIA CUDA wheels:
@@ -103,7 +103,7 @@ If you are on a CPU-only machine and want to skip downloading the NVIDIA CUDA wh
 ```powershell
 python -m venv backend/.venv
 (Get-Content backend/requirements.txt) -notmatch '^nvidia-' | Set-Content backend/requirements-cpu.txt
-backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-cpu.txt
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-cpu.txt -r backend/requirements-dev.txt
 ```
 
 2. Install frontend dependencies:
@@ -172,7 +172,7 @@ The shell expects `whisker-engine.exe` under `Resources/engine/` next to its bui
 
 ```bash
 python3 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements.txt
+backend/.venv/bin/pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 (cd frontend && npm ci && npm run build)
 backend/.venv/bin/python -m PyInstaller --noconfirm \
   --distpath build/_pyinstaller-dist \
@@ -192,24 +192,24 @@ Pushing a tag (`git tag v0.19.0 && git push origin v0.19.0`) triggers `.github/w
 
 ## Self-host with Docker
 
-The Docker image builds both the React UI and the FastAPI engine so you can access Whisker from any browser or phone on your network (for example over Tailscale or behind Cloudflare Access).
+The Docker image bundles both the React UI and the FastAPI engine into a single container backed by SQLite and persistent named volumes (`whisker_data` for `/data` and `whisker_models` for `/models`). You can run it from a fresh clone with zero extra configuration and access it from any browser or phone on your network (for example over Tailscale or behind Cloudflare Access):
 
 ```bash
-cp .env.example .env
 docker compose up --build
 ```
 
 Open `http://localhost:8765`.
 
-- **CPU mode (default in `.env.example`)**: `WHISPER_DEVICE=cpu`, `WHISPER_COMPUTE=int8`.
-- **NVIDIA GPU mode**: Set `WHISPER_DEVICE=cuda` and `WHISPER_COMPUTE=float16` in `.env`, uncomment the `deploy.resources` GPU block in `docker-compose.yml`, and run on a host with the NVIDIA Container Toolkit.
-- **Model baking**: `docker-compose.yml` passes `BAKE_MODEL=0` so weights download on first transcription. Build directly with `docker build --build-arg BAKE_MODEL=1 -t whisker .` to bake `faster-whisper-large-v3` into the image.
+- **CPU mode (default)**: Runs `large-v3-turbo` on CPU `int8` out of the box, bound to `127.0.0.1:8765`. Copy `.env.example` to `.env` if you want to override defaults.
+- **NVIDIA GPU mode**: Set `WHISPER_DEVICE=cuda` and `WHISPER_COMPUTE=int8_float16` (or `float16`) in `.env`, uncomment the `deploy.resources` GPU block in `docker-compose.yml`, and run on a host with the NVIDIA Container Toolkit.
+- **Model baking**: `docker-compose.yml` passes `BAKE_MODEL=0` so weights download into the persistent `whisker_models` volume on first transcription. Build directly with `docker build --build-arg BAKE_MODEL=1 -t whisker .` to bake the configured model into the image.
 
 ## Storage and configuration
 
-On Windows desktop, all local data lives under `%APPDATA%\whisker\` (on Linux/macOS: `~/.local/share/whisker/`):
+On Windows desktop, all local data lives under `%APPDATA%\whisker\` (on macOS: `~/Library/Application Support/whisker/`; on Linux: `~/.local/share/whisker/`):
 
 - `transcripts.db`: SQLite database (WAL mode, FTS5 full-text index)
+- `models/`: Downloaded `faster-whisper` model cache (overridable via `WHISPER_MODEL_DIR`)
 - `audio/`: Cached audio files for inline playback
 - `visuals/`: Extracted screenshots for visual transcripts
 - `settings.json`: Selected Whisper model, compute device, and UI preferences
@@ -217,9 +217,9 @@ On Windows desktop, all local data lives under `%APPDATA%\whisker\` (on Linux/ma
 
 Key environment variables (see `.env.example` for the full list):
 
-- `WHISPER_MODEL` (default `large-v3`), `WHISPER_DEVICE` (`cuda` or `cpu`), `WHISPER_COMPUTE` (`float16` or `int8`)
-- `DATABASE_URL`: Override the SQLite path or point to PostgreSQL
-- `BLOB_URL`: Override the local audio cache directory or point to S3/MinIO
+- `WHISPER_MODEL` (default `large-v3-turbo`), `WHISPER_DEVICE` (`auto`, `cuda`, or `cpu`), `WHISPER_COMPUTE` (`int8_float16`, `float16`, or `int8`)
+- `WHISKER_DATA_DIR`: Override the SQLite and cache data directory (Docker uses `/data`)
+- `WHISPER_MODEL_DIR`: Override the Whisper model cache directory (Docker uses `/models`)
 - `WHISKER_PORT` (default `8765`)
 - `GEMINI_API_KEY`: Optional fallback key for Whisker Studio
 

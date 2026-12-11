@@ -1,8 +1,5 @@
-"""FastAPI app — routes + static frontend mount + background job dispatch."""
+"""FastAPI app: routes, static frontend mount, and background job dispatch."""
 import asyncio
-import hashlib
-import hmac as _hmac
-import json as _json_mod
 import logging
 import os
 import ipaddress
@@ -11,14 +8,12 @@ import tempfile
 import threading
 import time
 import traceback
-import urllib.error
-import urllib.request
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -71,26 +66,6 @@ async def lifespan(app: FastAPI):
     except Exception:
         traceback.print_exc()
 
-    # Optional: preload the Whisper model at startup instead of lazy-loading on
-    # the first transcription. Set WHISKER_PRELOAD_MODEL=1 to enable. Runs on a
-    # daemon thread so uvicorn can start accepting connections immediately; a
-    # preload failure never blocks startup — lazy load still works on demand.
-    if os.environ.get("WHISKER_PRELOAD_MODEL", "").lower() in ("1", "true", "yes"):
-        s = settings_mod.current()
-        device = settings_mod.resolve_device(s)
-        compute = settings_mod.resolve_compute(s)
-        print(f"[whisker] Preloading Whisper model: {s.model} on {device}/{compute}")
-
-        def _preload():
-            try:
-                transcribe.get_model()
-                print(f"[whisker] Whisper model preload complete.")
-            except Exception:
-                traceback.print_exc()
-                print(f"[whisker] Whisper model preload failed — will lazy-load on first transcription.")
-
-        threading.Thread(target=_preload, daemon=True).start()
-
     async def _periodic():
         while True:
             await asyncio.sleep(1800)
@@ -110,21 +85,15 @@ async def lifespan(app: FastAPI):
     except asyncio.CancelledError:
         pass
     await job_queue.stop_worker()
+    visual_export.shutdown()
 
 
 app = FastAPI(title="Whisker", lifespan=lifespan)
 
-from backend.auth import HmacMiddleware
-app.add_middleware(HmacMiddleware)
 from backend.studio_routes import router as studio_router
 from backend.studio_media import router as studio_media_router
 app.include_router(studio_router)
 app.include_router(studio_media_router)
-
-
-@app.get("/api/internal/health")
-def internal_health():
-    return {"ok": True}
 
 
 class TranscribeRequest(BaseModel):
@@ -152,10 +121,7 @@ _LOCAL_FILE_EXT_ALLOWLIST = {
     ".mkv", ".mov", ".webm", ".avi", ".aac", ".opus",
 }
 
-_MEDIA_UPLOAD_EXT_ALLOWLIST = {
-    ".aac", ".avi", ".flac", ".m4a", ".mov", ".mp3", ".mp4",
-    ".mpeg", ".mpg", ".ogg", ".opus", ".wav", ".webm",
-}
+_MEDIA_UPLOAD_EXT_ALLOWLIST = set(gemini_media._MEDIA_MIME_TYPES.keys())
 _MAX_MEDIA_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 _MAX_MEDIA_REQUEST_BYTES = _MAX_MEDIA_UPLOAD_BYTES + 1024 * 1024
 _MAX_MEDIA_QUESTION_CHARS = 4_000
@@ -284,7 +250,7 @@ def _require_loopback(request: Request) -> None:
 async def protect_api_routes(request: Request, call_next):
     """Protect all /api/* routes against DNS rebinding, cross-site CSRF, and remote abuse."""
     path = request.url.path
-    if not path.startswith("/api/") or path == "/api/about" or path.startswith("/api/internal/"):
+    if not path.startswith("/api/") or path == "/api/about":
         return await call_next(request)
 
     is_local_media_route = path.startswith("/api/media/") or path.startswith("/api/studio/")
@@ -568,15 +534,14 @@ async def ask_media(
         raise HTTPException(400, "URL is too long")
 
     clean_mode = _clean_media_details(mode, playback_seconds)
-    persisted_question = (turn_content or clean_question).strip()
+    persisted_question = (turn_content or "").strip() or clean_question
     if len(persisted_question) > _MAX_MEDIA_QUESTION_CHARS:
         raise HTTPException(400, f"turn_content must be {_MAX_MEDIA_QUESTION_CHARS:,} characters or fewer")
 
-    clean_key = (
-        api_key
-        or credentials.load_gemini_api_key()
-        or os.environ.get("GEMINI_API_KEY", "")
-    ).strip()
+    clean_key = (api_key or "").strip()
+    if not clean_key:
+        saved_key = await run_in_threadpool(credentials.load_gemini_api_key)
+        clean_key = (saved_key or os.environ.get("GEMINI_API_KEY", "")).strip()
     if not clean_key:
         raise HTTPException(400, "enter a Gemini API key or set GEMINI_API_KEY")
     if len(clean_key) > _MAX_GEMINI_API_KEY_CHARS:
@@ -635,7 +600,7 @@ async def ask_media(
         return result
     except gemini_media.GeminiMediaError as exc:
         upstream_status = exc.status_code
-        if upstream_status in {400, 401, 403, 404, 408, 413, 429}:
+        if upstream_status in {400, 401, 403, 404, 408, 413, 422, 429, 504}:
             status_code = upstream_status
         else:
             status_code = 502
@@ -799,37 +764,6 @@ def _handle_transcribe_file(payload: dict):
     return {"transcript_id": tid, "duration": result.get("duration", 0)}
 
 
-def _post_usage_event(org_id: str, event_type: str, quantity: int, metadata: dict | None = None):
-    """Best-effort POST to the gateway's /api/internal/usage. Never blocks job
-    completion if the gateway is unreachable."""
-    gw = os.environ.get("WHISKER_GATEWAY_URL")
-    secret = os.environ.get("WHISKER_INTERNAL_SECRET")
-    if not gw or not secret:
-        return
-    body = _json_mod.dumps({
-        "orgId": org_id,
-        "eventType": event_type,
-        "quantity": quantity,
-        "metadata": metadata or {},
-    }).encode()
-    ts = int(time.time())
-    sig = "sha256=" + _hmac.new(secret.encode(), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
-    req = urllib.request.Request(
-        f"{gw}/api/internal/usage",
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "X-Whisker-Timestamp": str(ts),
-            "X-Whisker-Signature": sig,
-        },
-        method="POST",
-    )
-    try:
-        urllib.request.urlopen(req, timeout=5).read()
-    except Exception as e:
-        print(f"[whisker] gateway usage callback failed: {e}")
-
-
 def _mark_transcript_final_failure(payload: dict, message: str) -> None:
     tid = payload.get("transcript_id")
     if tid is not None:
@@ -838,31 +772,8 @@ def _mark_transcript_final_failure(payload: dict, message: str) -> None:
             visual_export.mark_error(tid, "Transcription failed before screenshots could be created.")
 
 
-def _wrap_handler(inner):
-    def _wrapped(payload):
-        tid = payload.get("transcript_id")
-        result = inner(payload)
-        try:
-            org_id = payload.get("org_id") or os.environ.get(
-                "WHISKER_DEFAULT_ORG_ID", "00000000-0000-0000-0000-000000000000"
-            )
-            duration = 0
-            if isinstance(result, dict):
-                duration = int(result.get("duration") or 0)
-            _post_usage_event(
-                org_id=org_id,
-                event_type="transcription.completed",
-                quantity=duration,
-                metadata={"transcript_id": tid},
-            )
-        except Exception:
-            traceback.print_exc()
-        return result
-    return _wrapped
-
-
-job_queue.register_handler("transcribe.url", _wrap_handler(_handle_transcribe_url))
-job_queue.register_handler("transcribe.file", _wrap_handler(_handle_transcribe_file))
+job_queue.register_handler("transcribe.url", _handle_transcribe_url)
+job_queue.register_handler("transcribe.file", _handle_transcribe_file)
 job_queue.register_final_failure_handler("transcribe.url", _mark_transcript_final_failure)
 job_queue.register_final_failure_handler("transcribe.file", _mark_transcript_final_failure)
 
@@ -1075,48 +986,6 @@ def update_settings(req: SettingsUpdate):
     return get_settings()
 
 
-@app.post("/api/internal/transcribe")
-async def internal_start_transcribe(
-    req: TranscribeRequest,
-    x_whisker_org: str = Header(...),
-):
-    """Gateway-originated transcribe call. HMAC middleware verified the signature."""
-    url = normalize_url(req.url)
-    if not req.force:
-        existing = db.find_by_url(url)
-        if existing is not None:
-            return {**existing, "duplicate": True}
-    tid = db.create_transcript(url=url)
-    job_queue.enqueue("transcribe.url", {"transcript_id": tid, "url": url, "org_id": x_whisker_org})
-    return {"id": tid, "status": "pending", "duplicate": False, "org": x_whisker_org}
-
-
-@app.get("/api/internal/jobs/{jid}")
-def internal_get_job(jid: int, x_whisker_org: str = Header(...)):
-    job = job_queue.get_job(jid)
-    if job is None:
-        raise HTTPException(404, "job not found")
-    return job
-
-
-@app.get("/api/internal/transcripts")
-def internal_list(x_whisker_org: str = Header(...)):
-    return db.list_transcripts()
-
-
-@app.get("/api/internal/transcripts/{tid}")
-def internal_get(tid: int, x_whisker_org: str = Header(...)):
-    row = db.get_transcript(tid)
-    if row is None:
-        raise HTTPException(404)
-    return row
-
-
-@app.get("/api/internal/search")
-def internal_search(q: str = "", limit: int = 40, x_whisker_org: str = Header(...)):
-    return db.search_transcripts(q, limit=limit)
-
-
 @app.get("/api/transcripts/{tid}/audio")
 def get_audio(tid: int):
     """Stream the cached audio file so the inline player can play/seek."""
@@ -1145,7 +1014,7 @@ def about_info():
     """Public version and project links. Used as the desktop readiness probe
     and for checking a self-hosted engine (no auth required)."""
     payload: dict = {
-        "version": "0.19.3",
+        "version": "0.20.0",
         "links": {
             "github": "https://github.com/basezero-projects/whisker",
             "docs": "https://github.com/basezero-projects/whisker#readme",
@@ -1158,11 +1027,14 @@ def about_info():
     return payload
 
 
+_preload_lock = threading.Lock()
+
+
 @app.post("/api/model-preload")
 def model_preload():
     """Trigger a load of the currently-configured model into memory in a
     background thread. Returns immediately so the caller can poll
-    /api/model-status for progress. Idempotent — calling while a load is
+    /api/model-status for progress. Idempotent: calling while a load is
     already in flight, or after the model is already ready, is a no-op.
 
     Used by the Settings dialog "Download model" button so users can pick a
@@ -1173,22 +1045,23 @@ def model_preload():
     ctranslate2's CUDA init can hold that process's GIL without starving
     uvicorn in this parent process.
     """
-    state = transcribe.get_load_state()
-    if state["state"] == "loading":
-        return {"ok": True, "already": "loading"}
-    if state["state"] == "ready":
-        return {"ok": True, "already": "ready"}
+    with _preload_lock:
+        state = transcribe.get_load_state()
+        if state["state"] == "loading":
+            return {"ok": True, "already": "loading"}
+        if state["state"] == "ready":
+            return {"ok": True, "already": "ready"}
 
-    # Eager state flip so the banner sees "loading" on its very next poll.
-    s = settings_mod.current()
-    transcribe._load_state.update({
-        "state": "loading",
-        "model": s.model,
-        "device": settings_mod.resolve_device(s),
-        "started_at": time.time(),
-        "ready_at": None,
-        "error": None,
-    })
+        # Eager state flip so the banner sees "loading" on its very next poll.
+        s = settings_mod.current()
+        transcribe._load_state.update({
+            "state": "loading",
+            "model": s.model,
+            "device": settings_mod.resolve_device(s),
+            "started_at": time.time(),
+            "ready_at": None,
+            "error": None,
+        })
 
     def _bg():
         try:

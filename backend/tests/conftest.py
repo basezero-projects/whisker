@@ -107,9 +107,6 @@ def tmp_db(tmp_path: Path, monkeypatch):
     try:
         yield db
     finally:
-        from backend import blob as blob_module
-        if hasattr(blob_module, "_reset_cache_for_tests"):
-            blob_module._reset_cache_for_tests()
         _restore_run_env()
         importlib.reload(config)
         importlib.reload(settings)

@@ -9,6 +9,7 @@ import re
 from typing import Any, AsyncIterator
 from urllib.parse import parse_qs, urlparse
 
+import anyio
 import httpx
 
 
@@ -172,7 +173,8 @@ async def _upload_file(
             content=chunks,
         )
     finally:
-        await chunks.aclose()
+        with anyio.CancelScope(shield=True):
+            await chunks.aclose()
     _check_response(uploaded)
     file_info: Any = None
     try:
@@ -182,7 +184,8 @@ async def _upload_file(
         return file_info
     except (ValueError, KeyError, TypeError) as exc:
         if isinstance(file_info, dict) and file_info.get("name"):
-            await _delete_file(client, file_info["name"], api_key)
+            with anyio.CancelScope(shield=True):
+                await _delete_file(client, file_info["name"], api_key)
         raise GeminiMediaError("Gemini returned an invalid upload response.", 502) from exc
 
 
@@ -353,7 +356,8 @@ async def ask_media(
                     raise GeminiMediaError("Gemini returned an invalid response.", 502) from exc
             finally:
                 if uploaded_name:
-                    await _delete_file(client, uploaded_name, api_key)
+                    with anyio.CancelScope(shield=True):
+                        await _delete_file(client, uploaded_name, api_key)
     except GeminiMediaError:
         raise
     except httpx.TimeoutException as exc:

@@ -353,45 +353,24 @@ def _extract_images(source: Path, selected: list[dict], root: Path, tid: int,
 
 
 def _download_video(url: str, destination: Path) -> Path:
-    from yt_dlp import YoutubeDL
-    from yt_dlp.utils import DownloadError
-
-    template = destination / "source.%(ext)s"
-    cookies_file = config.APP_DATA / "cookies.txt"
-    configured = os.environ.get("WHISKER_COOKIES_BROWSER")
-    browsers = [configured] if configured else ["chrome", "edge", "firefox", "brave"]
-    fallbacks: list[tuple[str, str]] = []
-    if cookies_file.exists():
-        fallbacks.append(("file", str(cookies_file)))
-    fallbacks.extend(("browser", browser) for browser in browsers)
-
-    def attempt(cookie_source: Optional[tuple[str, str]]) -> dict:
-        opts = transcribe._ydl_base_opts(template)
-        opts.update(format="bestvideo[height<=1080]/best[height<=1080]", fixup="never")
-        if cookie_source:
-            kind, value = cookie_source
-            if kind == "file":
-                opts["cookiefile"] = value
-            else:
-                opts["cookiesfrombrowser"] = (value,)
-        with YoutubeDL(opts) as ydl:
-            return ydl.sanitize_info(ydl.extract_info(url, download=True))
+    from backend.url_utils import validate_http_url
 
     try:
-        metadata = attempt(None)
-    except DownloadError as first_error:
-        if not transcribe._needs_cookie_fallback(url, str(first_error)):
-            raise VisualExportError(f"Video download failed: {str(first_error)[:500]}") from first_error
-        metadata = None
-        last_error: Exception = first_error
-        for source in fallbacks:
-            try:
-                metadata = attempt(source)
-                break
-            except DownloadError as error:
-                last_error = error
-        if metadata is None:
-            raise VisualExportError(f"Video download failed: {str(last_error)[:500]}") from last_error
+        clean_url = validate_http_url(url)
+    except ValueError as exc:
+        raise VisualExportError(f"Unsupported video URL: {exc}") from exc
+
+    template = destination / "source.%(ext)s"
+
+    def build_opts(_cookie_source: Optional[tuple[str, str]]) -> dict:
+        opts = transcribe._ydl_base_opts(template)
+        opts.update(format="bestvideo[height<=1080]/best[height<=1080]", fixup="never")
+        return opts
+
+    metadata, attempts, _ = transcribe.ydl_extract_with_cookie_fallback(clean_url, build_opts)
+    if metadata is None:
+        last_msg = attempts[-1][1] if attempts else "unknown error"
+        raise VisualExportError(f"Video download failed: {last_msg[:500]}")
     filename = metadata.get("_filename") or (metadata.get("requested_downloads") or [{}])[0].get("filepath")
     source = Path(filename) if filename else Path(str(template).replace("%(ext)s", metadata.get("ext", "mp4")))
     if not source.exists():

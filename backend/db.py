@@ -262,9 +262,22 @@ def list_transcripts(limit: int = 100) -> list[dict]:
 def list_errored_transcripts() -> list[dict]:
     with SessionLocal() as s:
         rows = s.execute(
-            select(Transcript.id, Transcript.url).where(Transcript.status == "error")
+            select(
+                Transcript.id,
+                Transcript.url,
+                Transcript.source_path,
+                Transcript.title,
+            ).where(Transcript.status == "error")
         ).all()
-        return [{"id": r.id, "url": r.url} for r in rows]
+        return [
+            {
+                "id": r.id,
+                "url": r.url,
+                "source_path": r.source_path,
+                "title": r.title,
+            }
+            for r in rows
+        ]
 
 
 def find_by_url(url: str) -> Optional[dict]:
@@ -387,19 +400,26 @@ def create_tag(name: str) -> dict:
         existing = s.execute(
             select(Tag).where(func.lower(Tag.name) == name.lower())
         ).scalar_one_or_none()
-        if existing:
-            return {
-                "id": existing.id, "name": existing.name,
-                "created_at": existing.created_at.strftime("%Y-%m-%d %H:%M:%S") if existing.created_at else None,
-                "transcript_count": 0,
-            }
-        t = Tag(name=name, org_id=_local_org_id(s))
-        s.add(t)
-        s.commit()
+        if existing is None:
+            s.execute(
+                _portable_insert(Tag)
+                .values(name=name, org_id=_local_org_id(s))
+                .on_conflict_do_nothing()
+            )
+            s.commit()
+            existing = s.execute(
+                select(Tag).where(func.lower(Tag.name) == name.lower())
+            ).scalar_one()
+        count = s.execute(
+            select(func.count(TranscriptTag.transcript_id)).where(
+                TranscriptTag.tag_id == existing.id
+            )
+        ).scalar_one()
         return {
-            "id": t.id, "name": t.name,
-            "created_at": t.created_at.strftime("%Y-%m-%d %H:%M:%S") if t.created_at else None,
-            "transcript_count": 0,
+            "id": existing.id,
+            "name": existing.name,
+            "created_at": existing.created_at.strftime("%Y-%m-%d %H:%M:%S") if existing.created_at else None,
+            "transcript_count": int(count or 0),
         }
 
 
@@ -419,6 +439,17 @@ def set_transcript_tags(transcript_id: int, tag_ids: list[int]):
                 .values(transcript_id=transcript_id, tag_id=tag_id)
                 .on_conflict_do_nothing()
             )
+        s.commit()
+
+
+def add_tag_to_transcript(transcript_id: int, tag_id: int) -> None:
+    """Attach one tag atomically without clobbering concurrent tag edits."""
+    with SessionLocal() as s:
+        s.execute(
+            _portable_insert(TranscriptTag)
+            .values(transcript_id=transcript_id, tag_id=tag_id)
+            .on_conflict_do_nothing()
+        )
         s.commit()
 
 
@@ -539,26 +570,27 @@ def log_claude_request(
 
 
 def get_claude_usage_summary() -> dict:
-    agg_sql = """
-        SELECT
-            COUNT(*) AS n,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COALESCE(SUM(cache_creation_input_tokens), 0) AS cache_creation_input_tokens,
-            COALESCE(SUM(cache_read_input_tokens), 0) AS cache_read_input_tokens
-        FROM claude_requests
-    """
-    now = datetime.now(timezone.utc)
-    today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+    def _agg(s, since: Optional[datetime] = None) -> dict:
+        stmt = select(
+            func.count(ClaudeRequest.id).label("n"),
+            func.coalesce(func.sum(ClaudeRequest.input_tokens), 0).label("input_tokens"),
+            func.coalesce(func.sum(ClaudeRequest.output_tokens), 0).label("output_tokens"),
+            func.coalesce(func.sum(ClaudeRequest.cache_creation_input_tokens), 0).label("cache_creation_input_tokens"),
+            func.coalesce(func.sum(ClaudeRequest.cache_read_input_tokens), 0).label("cache_read_input_tokens"),
+        )
+        if since is not None:
+            stmt = stmt.where(ClaudeRequest.created_at >= since)
+        row = s.execute(stmt).mappings().one()
+        return {k: int(v or 0) for k, v in row.items()}
+
+    # SQLite CURRENT_TIMESTAMP stores naive UTC strings; use naive UTC datetimes
+    # so SQLAlchemy compares cleanly without timezone suffix drift.
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    today_start = datetime(now.year, now.month, now.day)
     threshold_30d = now - timedelta(days=30)
     with SessionLocal() as s:
-        all_time = dict(s.execute(text(agg_sql)).mappings().one())
-        today = dict(s.execute(
-            text(agg_sql + " WHERE created_at >= :since"),
-            {"since": today_start},
-        ).mappings().one())
-        last_30 = dict(s.execute(
-            text(agg_sql + " WHERE created_at >= :since"),
-            {"since": threshold_30d},
-        ).mappings().one())
-    return {"today": today, "last_30_days": last_30, "all_time": all_time}
+        return {
+            "today": _agg(s, today_start),
+            "last_30_days": _agg(s, threshold_30d),
+            "all_time": _agg(s),
+        }

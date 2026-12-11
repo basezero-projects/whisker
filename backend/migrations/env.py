@@ -11,7 +11,7 @@ alembic_config = context.config
 if alembic_config.config_file_name is not None:
     fileConfig(alembic_config.config_file_name)
 
-alembic_config.set_main_option("sqlalchemy.url", config.DATABASE_URL)
+alembic_config.set_main_option("sqlalchemy.url", config.DATABASE_URL.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

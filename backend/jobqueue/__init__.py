@@ -21,9 +21,12 @@ if config.DATABASE_URL.startswith("postgresql") or config.DATABASE_URL.startswit
     )
 else:
     from backend.jobqueue.inproc import (  # noqa: F401
+        NonRetryableError,
+        cancel_queued_for_transcript,
         enqueue,
         get_job,
         has_live_job,
+        register_final_failure_handler,
         register_handler,
         run_worker_once,
         start_worker,
@@ -32,8 +35,9 @@ else:
 
 
 __all__ = [
-    "enqueue", "get_job", "has_live_job", "register_handler",
-    "run_worker_once", "start_worker", "stop_worker",
+    "NonRetryableError", "cancel_queued_for_transcript",
+    "enqueue", "get_job", "has_live_job", "register_final_failure_handler",
+    "register_handler", "run_worker_once", "start_worker", "stop_worker",
 ]
 
 Handler = Callable[[dict], dict | None]

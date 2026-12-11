@@ -1,14 +1,4 @@
-"""URL normalization so the same video pasted from different contexts dedupes.
-
-Rules:
-- YouTube/youtu.be  → canonicalize to `https://www.youtube.com/watch?v=<id>`
-  (preserves `list` if present so playlists stay distinct from single videos;
-  drops `t`, `feature`, `si`, `pp`, UTM params, etc.)
-- Generic URLs      → remove common tracking params (UTM, `fbclid`, `gclid`,
-  `si`, `ref`, `ref_src`, `mc_cid`, `mc_eid`, `igshid`). Keep path, other
-  query params, fragment.
-- Returns the original URL unchanged if it can't be parsed.
-"""
+"""URL normalization and validation so videos dedupe cleanly and only safe HTTP URLs pass."""
 from __future__ import annotations
 
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -24,7 +14,7 @@ _TRACKING_PARAMS = {
     "si",          # YouTube/Spotify sharing tracker
     "pp",          # YouTube share-id tracker
     "feature",     # YouTube referral context
-    "ab_channel",  # YouTube channel hint — purely informational
+    "ab_channel",  # YouTube channel hint, purely informational
     "app",         # YouTube mobile-share hint
     "kw",          # some news sites
 }
@@ -39,6 +29,36 @@ _TIKTOK_HOSTS = {
 }
 
 
+def is_youtube_url(url: str) -> bool:
+    """Return True only when the parsed hostname is YouTube or youtu.be."""
+    try:
+        hostname = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return (
+        hostname == "youtu.be"
+        or hostname == "youtube.com"
+        or hostname.endswith(".youtube.com")
+    )
+
+
+def validate_http_url(raw: str) -> str:
+    """Validate that `raw` is a syntactically valid http(s) URL with a hostname.
+
+    Returns the normalized URL string or raises ValueError.
+    """
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        raise ValueError("URL is required")
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError as exc:
+        raise ValueError("Invalid URL") from exc
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Only http and https URLs are supported")
+    return normalize_url(cleaned)
+
+
 def normalize_url(raw: str) -> str:
     raw = (raw or "").strip()
     if not raw:
@@ -50,22 +70,21 @@ def normalize_url(raw: str) -> str:
     if not parsed.scheme or not parsed.netloc:
         return raw
 
-    host = parsed.netloc.lower()
+    hostname = (parsed.hostname or "").lower()
+    netloc = parsed.netloc.lower()
 
-    if host in _YOUTUBE_HOSTS:
+    if hostname in _YOUTUBE_HOSTS or hostname.endswith(".youtube.com"):
         return _normalize_youtube(parsed)
 
-    if host in _TIKTOK_HOSTS:
+    if hostname in _TIKTOK_HOSTS:
         # TikTok photo-slideshow URLs use /@user/photo/<id> but yt-dlp's
         # extractor only handles /video/<id>. The numeric ID is the same, so
-        # rewrite the path so we can pull the background audio track.
+        # rewrite the path to pull the background audio track.
         path = parsed.path.replace("/photo/", "/video/", 1)
         kept = [(k, v) for k, v in parse_qsl(parsed.query) if k.lower() not in _TRACKING_PARAMS]
-        # `q` and `t` are share-tracking params TikTok tacks onto copied URLs;
-        # already in _TRACKING_PARAMS-adjacent territory but belt-and-braces.
         kept = [(k, v) for k, v in kept if k.lower() not in {"q", "t"}]
         return urlunparse(
-            parsed._replace(netloc=host, path=path, query=urlencode(kept, doseq=True), fragment="")
+            parsed._replace(netloc=netloc, path=path, query=urlencode(kept, doseq=True), fragment="")
         )
 
     # Generic: strip tracking params, keep everything else; drop fragment.
@@ -77,7 +96,7 @@ def normalize_url(raw: str) -> str:
     new_query = urlencode(kept, doseq=True)
     return urlunparse(
         parsed._replace(
-            netloc=host,
+            netloc=netloc,
             query=new_query,
             fragment="",
         )
@@ -86,12 +105,11 @@ def normalize_url(raw: str) -> str:
 
 def _normalize_youtube(parsed) -> str:
     """Collapse every YouTube URL variant to a canonical watch URL."""
-    host = parsed.netloc.lower()
+    hostname = (parsed.hostname or "").lower()
     query = dict(parse_qsl(parsed.query, keep_blank_values=False))
     video_id: str | None = None
 
-    if host == "youtu.be":
-        # youtu.be/<id>?t=... → v=<id>
+    if hostname == "youtu.be":
         path = parsed.path.strip("/")
         if path:
             video_id = path.split("/")[0]
@@ -105,21 +123,16 @@ def _normalize_youtube(parsed) -> str:
         video_id = parsed.path.split("/")[2] if len(parsed.path.split("/")) > 2 else None
 
     if not video_id:
-        # Not a recognizable single-video URL (playlist index, channel, etc.).
-        # Strip tracking params only, keep shape.
         kept = [(k, v) for k, v in query.items() if k.lower() not in _TRACKING_PARAMS]
         return urlunparse(
             parsed._replace(
-                netloc="www.youtube.com" if host != "youtu.be" else host,
+                netloc="www.youtube.com" if hostname != "youtu.be" else hostname,
                 query=urlencode(kept, doseq=True),
                 fragment="",
             )
         )
 
     kept_params: list[tuple[str, str]] = [("v", video_id)]
-    # Preserve playlist context — same video within different playlists is
-    # arguably still the same video, but the user may have transcribed it
-    # as part of a playlist, so keep `list` to avoid surprises.
     if "list" in query:
         kept_params.append(("list", query["list"]))
     return urlunparse((

@@ -144,8 +144,8 @@ def _start_parent_watchdog(parent_pid: int, poll_interval: float = 2.0) -> None:
 @app.command()
 def serve(
     host: str = typer.Option(
-        os.environ.get("WHISKER_HOST", "0.0.0.0"),
-        help="Bind address (desktop uses 127.0.0.1 loopback, containers use 0.0.0.0).",
+        os.environ.get("WHISKER_HOST", "127.0.0.1"),
+        help="Bind address (defaults to 127.0.0.1 loopback; containers set WHISKER_HOST=0.0.0.0).",
     ),
     port: int = typer.Option(
         int(os.environ.get("WHISKER_PORT", "8765")),
@@ -155,8 +155,7 @@ def serve(
     parent_pid: Optional[int] = typer.Option(
         None,
         "--parent-pid",
-        help="If set, self-terminate when this PID dies. Tauri passes its own "
-             "PID so the engine sidecar can never outlive the desktop app.",
+        help="If set, self-terminate when this PID dies so the engine sidecar never outlives the desktop shell.",
     ),
 ):
     """Run the FastAPI app via uvicorn.

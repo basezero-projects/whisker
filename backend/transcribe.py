@@ -295,47 +295,24 @@ def _ydl_base_opts(out_template: Path) -> dict:
 
 
 def _needs_cookie_fallback(url: str, error: str) -> bool:
-    """Return whether an anonymous yt-dlp failure merits a cookie retry."""
+    """Return whether an anonymous yt-dlp failure merits a cookie retry.
+
+    Browser/file cookies are ONLY ever sent to YouTube hosts so a hostile
+    third-party server cannot trick Whisker into leaking browser cookies by
+    echoing YouTube's bot-check phrasing.
+    """
+    from backend.url_utils import is_youtube_url
+
+    if not is_youtube_url(url):
+        return False
+
     message = error.lower()
     if "sign in to confirm" in message or "confirm you" in message:
         return True
-
-    hostname = (urlparse(url).hostname or "").lower()
-    is_youtube = (
-        hostname == "youtu.be"
-        or hostname == "youtube.com"
-        or hostname.endswith(".youtube.com")
-    )
-    is_forbidden = "http error 403" in message and "forbidden" in message
-    return is_youtube and is_forbidden
+    return "http error 403" in message and "forbidden" in message
 
 
-def download_audio(
-    url: str,
-    progress_cb: Optional[Callable[[str], None]] = None,
-    transcript_id: Optional[int] = None,
-) -> tuple[Path, str]:
-    """Download best audio and return (path, title). Raises on failure.
-
-    When `transcript_id` is provided, names the file `audio_{tid}.%(ext)s` so
-    the cache is stable + retrievable for the inline audio player. Otherwise
-    uses a UUID (ephemeral)."""
-    from yt_dlp import YoutubeDL
-    from yt_dlp.utils import DownloadError
-
-    if transcript_id is not None:
-        out_template = config.AUDIO_CACHE / f"audio_{transcript_id}.%(ext)s"
-    else:
-        out_template = config.AUDIO_CACHE / f"{uuid.uuid4().hex}.%(ext)s"
-    if progress_cb:
-        progress_cb("downloading")
-
-    # YouTube's anti-bot checks can surface as sign-in wording or an HTTP 403.
-    # Fallback chain on those failures:
-    #   1) A user-exported cookies.txt at APP_DATA/cookies.txt (most reliable — bypasses
-    #      browser-extraction issues like Chrome DB locks or Edge DPAPI breakage).
-    #   2) cookiesfrombrowser for chrome/edge/firefox/brave (fragile on Windows).
-    # Override default browser list via WHISKER_COOKIES_BROWSER.
+def _cookie_fallbacks() -> tuple[Path, list[tuple[str, str]]]:
     cookies_file = config.APP_DATA / "cookies.txt"
     configured = os.environ.get("WHISKER_COOKIES_BROWSER")
     browsers = [configured] if configured else ["chrome", "edge", "firefox", "brave"]
@@ -343,9 +320,21 @@ def download_audio(
     if cookies_file.exists():
         fallbacks.append(("file", str(cookies_file)))
     fallbacks.extend(("browser", b) for b in browsers)
+    return cookies_file, fallbacks
+
+
+def ydl_extract_with_cookie_fallback(
+    url: str,
+    build_opts: Callable[[Optional[tuple[str, str]]], dict],
+) -> tuple[Optional[dict], list[tuple[Optional[str], str]], Path]:
+    """Run yt-dlp extract_info(download=True) with YouTube-only cookie fallback."""
+    from yt_dlp import YoutubeDL
+    from yt_dlp.utils import DownloadError
+
+    cookies_file, fallbacks = _cookie_fallbacks()
 
     def _try(cookie_source: Optional[tuple[str, str]]) -> dict:
-        opts = _ydl_base_opts(out_template)
+        opts = build_opts(cookie_source)
         if cookie_source:
             kind, value = cookie_source
             if kind == "file":
@@ -363,8 +352,7 @@ def download_audio(
     except DownloadError as e:
         msg = str(e)
         attempts.append((None, msg))
-        needs_cookies = _needs_cookie_fallback(url, msg)
-        if needs_cookies:
+        if _needs_cookie_fallback(url, msg):
             for source in fallbacks:
                 try:
                     meta = _try(source)
@@ -374,6 +362,29 @@ def download_audio(
                         f"file:{Path(source[1]).name}" if source[0] == "file" else source[1]
                     )
                     attempts.append((label, str(e2)))
+    return meta, attempts, cookies_file
+
+
+def download_audio(
+    url: str,
+    progress_cb: Optional[Callable[[str], None]] = None,
+    transcript_id: Optional[int] = None,
+) -> tuple[Path, str]:
+    """Download best audio and return (path, title). Raises on failure.
+
+    When `transcript_id` is provided, names the file `audio_{tid}.%(ext)s` so
+    the cache is stable + retrievable for the inline audio player. Otherwise
+    uses a UUID (ephemeral)."""
+    if transcript_id is not None:
+        out_template = config.AUDIO_CACHE / f"audio_{transcript_id}.%(ext)s"
+    else:
+        out_template = config.AUDIO_CACHE / f"{uuid.uuid4().hex}.%(ext)s"
+    if progress_cb:
+        progress_cb("downloading")
+
+    meta, attempts, cookies_file = ydl_extract_with_cookie_fallback(
+        url, lambda _src: _ydl_base_opts(out_template)
+    )
 
     if meta is None:
         parts = [
@@ -555,8 +566,8 @@ def fetch_playlist_items(url: str, limit: int = 500) -> dict:
         eid = e.get("id") or e.get("url")
         if not eid:
             continue
-        video_url = e.get("webpage_url") or e.get("url")
-        if video_url and not video_url.startswith("http"):
+        video_url = e.get("webpage_url") or e.get("url") or str(eid)
+        if not str(video_url).startswith("http"):
             # yt-dlp emits bare IDs for some extractors; assume YouTube.
             video_url = f"https://www.youtube.com/watch?v={eid}"
         items.append({

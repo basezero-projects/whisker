@@ -8,7 +8,10 @@ English WER) with int8_float16 quantization.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Optional
 
 from backend import config
@@ -61,7 +64,26 @@ class Settings:
             return cls()
 
     def save(self) -> None:
-        _SETTINGS_PATH.write_text(json.dumps(asdict(self), indent=2))
+        _SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(asdict(self), indent=2)
+        stage: Optional[Path] = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix="settings-",
+                suffix=".tmp",
+                dir=_SETTINGS_PATH.parent,
+                delete=False,
+            ) as out:
+                stage = Path(out.name)
+                out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+            stage.replace(_SETTINGS_PATH)
+        finally:
+            if stage is not None:
+                stage.unlink(missing_ok=True)
 
 
 def has_cuda() -> bool:

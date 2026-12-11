@@ -36,7 +36,10 @@ _RULES: list[tuple[re.Pattern[str], str]] = [
     # is real AWS content, but in that context the next word is rarely "Code").
     (re.compile(r"\bCloud Code\b", re.IGNORECASE), "Claude Code"),
     # "Anthropic Cloud" → "Anthropic Claude" (never makes sense as-written).
-    (re.compile(r"\bAnthropic(?:'s)? Cloud\b", re.IGNORECASE), lambda m: m.group(0).replace("Cloud", "Claude")),
+    (
+        re.compile(r"\bAnthropic(?:'s)? Cloud\b", re.IGNORECASE),
+        lambda m: re.sub(r"cloud$", "Claude", m.group(0), flags=re.IGNORECASE),
+    ),
     # Model names: Whisper often splits "Sonnet 4.6" into "Sonic 4.6" or
     # "Sonnet forty six". Only the former is safe to rewrite unconditionally.
     (re.compile(r"\bClaude Sonic\b", re.IGNORECASE), "Claude Sonnet"),

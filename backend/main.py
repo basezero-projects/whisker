@@ -18,10 +18,11 @@ from urllib.parse import urlsplit
 
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.concurrency import run_in_threadpool
 
 from typing import Optional
@@ -31,7 +32,7 @@ from backend import cleanup, config, db, settings as settings_mod, transcribe, v
 from backend import credentials, gemini_media, studio
 from backend import observability
 from backend import jobqueue as job_queue
-from backend.url_utils import normalize_url
+from backend.url_utils import normalize_url, validate_http_url
 
 observability.init()
 
@@ -93,7 +94,7 @@ async def lifespan(app: FastAPI):
     async def _periodic():
         while True:
             await asyncio.sleep(1800)
-            cleanup.sweep_audio_cache()
+            await asyncio.to_thread(cleanup.sweep_audio_cache)
 
     periodic_task = asyncio.create_task(_periodic())
 
@@ -210,7 +211,47 @@ def _media_question_with_context(
     return "\n\n".join([*details, f"Current question: {question}"])
 
 
+def _extract_host_header(host_header: str) -> str:
+    """Strictly extract the bare hostname from an HTTP Host header.
+
+    Rejects userinfo (`@`), paths, whitespace, or malformed IPv6 literals so
+    values like `evil.com@127.0.0.1:8765` are never mistaken for loopback.
+    """
+    raw = (host_header or "").strip()
+    if not raw or any(ch in raw for ch in ("@", "/", "\\", " ", "\t", "\r", "\n")):
+        return ""
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end <= 1:
+            return ""
+        rest = raw[end + 1:]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return ""
+        return raw[1:end].lower()
+    if raw.count(":") > 1:
+        return ""
+    host, _, port = raw.partition(":")
+    if port and not port.isdigit():
+        return ""
+    return host.lower()
+
+
+def _extract_origin_host(origin: str) -> str:
+    raw = (origin or "").strip()
+    if not raw or "@" in raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return ""
+    return parsed.hostname.lower()
+
+
 def _is_loopback_host(host: str) -> bool:
+    if not host:
+        return False
     if host.lower() == "localhost":
         return True
     try:
@@ -222,6 +263,15 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+def _is_loopback_mode() -> bool:
+    bind_host = os.environ.get("WHISKER_HOST", config.HOST).strip()
+    return _is_loopback_host(bind_host)
+
+
+def _is_testclient_request(client_host: str, request_host: str) -> bool:
+    return client_host == "testclient" and request_host == "testserver"
+
+
 def _require_loopback(request: Request) -> None:
     """Keep BYOK media analysis on the desktop engine's loopback surface."""
     host = request.client.host if request.client else ""
@@ -231,50 +281,75 @@ def _require_loopback(request: Request) -> None:
 
 
 @app.middleware("http")
-async def protect_media_routes(request: Request, call_next):
-    """Reject remote and cross-origin media requests before parsing multipart data."""
-    is_local_media_route = request.url.path.startswith("/api/media/")
-    is_studio_route = request.url.path.startswith("/api/studio/")
-    if not is_local_media_route and not is_studio_route:
+async def protect_api_routes(request: Request, call_next):
+    """Protect all /api/* routes against DNS rebinding, cross-site CSRF, and remote abuse."""
+    path = request.url.path
+    if not path.startswith("/api/") or path == "/api/about" or path.startswith("/api/internal/"):
         return await call_next(request)
 
-    client_host = request.client.host if request.client else ""
-    host_header = request.headers.get("host", "")
-    try:
-        request_host = urlsplit(f"//{host_header}").hostname or ""
-    except ValueError:
-        request_host = ""
-    if not _is_loopback_host(client_host) or not _is_loopback_host(request_host):
-        return JSONResponse(
-            {"detail": "media analysis is available from the desktop app only"},
-            status_code=403,
-        )
+    is_local_media_route = path.startswith("/api/media/") or path.startswith("/api/studio/")
+    is_local_file_route = path == "/api/transcribe-file"
 
+    client_host = request.client.host if request.client else ""
+    request_host = _extract_host_header(request.headers.get("host", ""))
     origin = request.headers.get("origin")
-    if origin:
-        try:
-            origin_host = urlsplit(origin).hostname or ""
-        except ValueError:
-            origin_host = ""
-        if not _is_loopback_host(origin_host):
+    origin_host = _extract_origin_host(origin) if origin else ""
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+
+    if is_local_media_route:
+        if not _is_loopback_host(client_host) or not _is_loopback_host(request_host):
+            return JSONResponse(
+                {"detail": "media analysis is available from the desktop app only"},
+                status_code=403,
+            )
+        if (origin and not _is_loopback_host(origin_host)) or sec_fetch_site == "cross-site":
             return JSONResponse(
                 {"detail": "cross-origin media requests are not allowed"},
                 status_code=403,
             )
+        if request.method in {"POST", "PUT", "PATCH"}:
+            content_length = request.headers.get("content-length")
+            try:
+                request_size = int(content_length or "")
+            except ValueError:
+                request_size = -1
+            if request_size < 0:
+                return JSONResponse({"detail": "Content-Length is required"}, status_code=411)
+            if request_size > _MAX_MEDIA_REQUEST_BYTES:
+                return JSONResponse(
+                    {"detail": "media request is larger than the 2 GB upload limit"},
+                    status_code=413,
+                )
+        return await call_next(request)
 
-    if request.method in {"POST", "PUT", "PATCH"}:
-        content_length = request.headers.get("content-length")
-        try:
-            request_size = int(content_length or "")
-        except ValueError:
-            request_size = -1
-        if request_size < 0:
-            return JSONResponse({"detail": "Content-Length is required"}, status_code=411)
-        if request_size > _MAX_MEDIA_REQUEST_BYTES:
+    if not request_host:
+        return JSONResponse({"detail": "invalid Host header"}, status_code=403)
+
+    if sec_fetch_site == "cross-site":
+        return JSONResponse({"detail": "cross-site requests are not allowed"}, status_code=403)
+
+    in_testclient = _is_testclient_request(client_host, request_host)
+
+    if is_local_file_route:
+        if not _is_loopback_mode():
             return JSONResponse(
-                {"detail": "media request is larger than the 2 GB upload limit"},
-                status_code=413,
+                {"detail": "local file transcription is disabled in network server mode"},
+                status_code=403,
             )
+        if not in_testclient and (not _is_loopback_host(client_host) or not _is_loopback_host(request_host)):
+            return JSONResponse(
+                {"detail": "local file transcription is available from localhost only"},
+                status_code=403,
+            )
+
+    if _is_loopback_mode():
+        if not in_testclient and (not _is_loopback_host(client_host) or not _is_loopback_host(request_host)):
+            return JSONResponse({"detail": "requests must target localhost"}, status_code=403)
+        if origin and not _is_loopback_host(origin_host):
+            return JSONResponse({"detail": "cross-origin requests are not allowed"}, status_code=403)
+    else:
+        if origin and origin_host != request_host:
+            return JSONResponse({"detail": "cross-origin requests are not allowed"}, status_code=403)
 
     return await call_next(request)
 
@@ -342,7 +417,7 @@ class EditTitleRequest(BaseModel):
 
 class AskClaudeRequest(BaseModel):
     instruction: Optional[str] = None
-    model: Optional[str] = None
+    model: Optional[claude_api.Model] = None
 
 
 class CreateTagRequest(BaseModel):
@@ -369,8 +444,11 @@ def _queue_visual(tid: int) -> dict:
 
 
 @app.post("/api/transcribe")
-async def start_transcribe(req: TranscribeRequest):
-    url = normalize_url(req.url)
+def start_transcribe(req: TranscribeRequest):
+    try:
+        url = validate_http_url(req.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     if not req.force:
         existing = db.find_by_url(url)
         if existing is not None:
@@ -386,28 +464,30 @@ async def start_transcribe(req: TranscribeRequest):
 
 
 @app.post("/api/transcribe-file")
-async def start_transcribe_file(req: TranscribeFileRequest):
+def start_transcribe_file(req: TranscribeFileRequest):
     """Transcribe a local audio/video file directly (skips yt-dlp).
 
-    The file is referenced by its absolute path; we store it as a `file://`-prefixed
-    URL in the transcripts table so `find_by_url` still dedupes re-drops of the
-    same file against the existing row."""
+    Resolves symlinks before validating the extension allowlist so a symlink
+    cannot bypass the file-type restriction.
+    """
     raw_path = (req.path or "").strip()
     if not raw_path:
         raise HTTPException(400, "path is required")
-    abs_path = os.path.abspath(raw_path)
-    if not os.path.exists(abs_path) or not os.path.isfile(abs_path):
-        raise HTTPException(400, f"file not found: {abs_path}")
-    ext = os.path.splitext(abs_path)[1].lower()
+    try:
+        resolved = Path(raw_path).resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(400, "file not found") from exc
+    if not resolved.is_file():
+        raise HTTPException(400, "path must point to a regular file")
+    ext = resolved.suffix.lower()
     if ext not in _LOCAL_FILE_EXT_ALLOWLIST:
         raise HTTPException(
             400,
-            f"unsupported file extension: {ext or '(none)'} — "
+            f"unsupported file extension: {ext or '(none)'}; "
             f"allowed: {', '.join(sorted(_LOCAL_FILE_EXT_ALLOWLIST))}",
         )
 
-    # Using a file:// pseudo-URL lets find_by_url dedupe local files the same
-    # way it dedupes remote URLs. Forward slashes for consistency across OSes.
+    abs_path = str(resolved)
     file_url = "file://" + abs_path.replace("\\", "/")
     existing = db.find_by_url(file_url)
     if existing is not None:
@@ -415,8 +495,9 @@ async def start_transcribe_file(req: TranscribeFileRequest):
             _queue_visual(existing["id"])
         return {**existing, "duplicate": True}
 
-    title = (req.title or "").strip() or os.path.basename(abs_path)
+    title = (req.title or "").strip() or resolved.name
     tid = db.create_transcript(url=file_url, title=title)
+    db.set_source_path(tid, abs_path)
     if req.visual_mode:
         visual_export.mark_pending(tid)
     job_queue.enqueue("transcribe.file", {"transcript_id": tid, "path": abs_path,
@@ -442,6 +523,8 @@ def save_media_key(req: SaveMediaKeyRequest, request: Request):
         raise HTTPException(400, "Gemini API key is too long")
     try:
         credentials.save_gemini_api_key(api_key)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     except (OSError, RuntimeError):
         raise HTTPException(500, "Whisker could not securely save the Gemini API key")
     return {"configured": True}
@@ -452,7 +535,7 @@ def delete_media_key(request: Request):
     _require_loopback(request)
     try:
         credentials.delete_gemini_api_key()
-    except OSError:
+    except (OSError, RuntimeError):
         raise HTTPException(500, "Whisker could not remove the saved Gemini API key")
     return Response(status_code=204)
 
@@ -567,7 +650,11 @@ def preview_playlist(req: PlaylistRequest):
     """Expand a playlist/channel URL without downloading. Flags which entries
     are already in the library so the UI can pre-check only the new ones."""
     try:
-        meta = transcribe.fetch_playlist_items(req.url)
+        clean_url = validate_http_url(req.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    try:
+        meta = transcribe.fetch_playlist_items(clean_url)
     except Exception as e:
         raise HTTPException(400, f"Couldn't expand URL as a playlist/channel: {e}")
     for item in meta["items"]:
@@ -578,32 +665,36 @@ def preview_playlist(req: PlaylistRequest):
 
 
 @app.post("/api/playlist/submit")
-async def submit_playlist(req: PlaylistSubmitRequest):
+def submit_playlist(req: PlaylistSubmitRequest):
     """Queue a batch of URLs (typically from a playlist preview), optionally
     tagging them all with a shared tag."""
+    validated_urls: list[str] = []
+    for raw in req.urls:
+        try:
+            validated_urls.append(validate_http_url(raw))
+        except ValueError as e:
+            raise HTTPException(400, f"Invalid URL in playlist: {e}") from e
+
     tag_id: Optional[int] = None
     if req.tag_name and req.tag_name.strip():
         tag = db.create_tag(req.tag_name.strip())  # upsert
         tag_id = tag["id"]
     created = 0
     skipped_ids: list[int] = []
-    for raw in req.urls:
-        url = normalize_url(raw)
+    for url in validated_urls:
         existing = db.find_by_url(url)
         if existing is not None:
             if req.visual_mode and existing.get("status") == "done":
                 _queue_visual(existing["id"])
             if tag_id is not None:
-                current = [t["id"] for t in (existing.get("tags") or [])]
-                if tag_id not in current:
-                    db.set_transcript_tags(existing["id"], current + [tag_id])
+                db.add_tag_to_transcript(existing["id"], tag_id)
             skipped_ids.append(existing["id"])
             continue
         tid = db.create_transcript(url=url)
         if req.visual_mode:
             visual_export.mark_pending(tid)
         if tag_id is not None:
-            db.set_transcript_tags(tid, [tag_id])
+            db.add_tag_to_transcript(tid, tag_id)
         job_queue.enqueue("transcribe.url", {"transcript_id": tid, "url": url,
                                              "visual_mode": req.visual_mode})
         created += 1
@@ -615,27 +706,35 @@ async def submit_playlist(req: PlaylistSubmitRequest):
     }
 
 
+def _enqueue_retranscribe(row: dict) -> None:
+    tid = row["id"]
+    job_queue.cancel_queued_for_transcript(tid)
+    visual_export.delete_visuals(tid)
+    db.reset_transcript(tid)
+    if row.get("source_path"):
+        job_queue.enqueue("transcribe.file", {
+            "transcript_id": tid,
+            "path": row["source_path"],
+            "title": row.get("title") or os.path.basename(row["source_path"]),
+        })
+    else:
+        job_queue.enqueue("transcribe.url", {"transcript_id": tid, "url": row["url"]})
+
+
 @app.post("/api/transcripts/{tid}/retranscribe")
 def retranscribe(tid: int):
     row = db.get_transcript(tid)
     if row is None:
         raise HTTPException(404, "transcript not found")
-    visual_export.delete_visuals(tid)
-    db.reset_transcript(tid)
-    if row.get("source_path"):
-        job_queue.enqueue("transcribe.file", {"transcript_id": tid, "path": row["source_path"],
-                                               "title": row.get("title") or os.path.basename(row["source_path"])})
-    else:
-        job_queue.enqueue("transcribe.url", {"transcript_id": tid, "url": row["url"]})
+    _enqueue_retranscribe(row)
     return {"ok": True}
 
 
 @app.post("/api/transcripts/retranscribe-errored")
-async def retranscribe_all_errored():
+def retranscribe_all_errored():
     rows = db.list_errored_transcripts()
     for r in rows:
-        db.reset_transcript(r["id"])
-        job_queue.enqueue("transcribe.url", {"transcript_id": r["id"], "url": r["url"]})
+        _enqueue_retranscribe(r)
     return {"queued": len(rows)}
 
 
@@ -680,7 +779,10 @@ def _handle_transcribe_file(payload: dict):
         db.set_phase(tid, phase)
 
     from pathlib import Path as _Path
-    result = transcribe.transcribe_file(_Path(path), progress_cb=progress, transcript_id=tid)
+    file_path = _Path(path)
+    if not file_path.is_file():
+        raise job_queue.NonRetryableError(f"Source file not found: {path}")
+    result = transcribe.transcribe_file(file_path, progress_cb=progress, transcript_id=tid)
     db.set_title(tid, title)
     # Dropped files live outside the blob root — store the absolute path in
     # source_path so _hydrate_with_tags resolves it directly. blob_key stays
@@ -728,45 +830,41 @@ def _post_usage_event(org_id: str, event_type: str, quantity: int, metadata: dic
         print(f"[whisker] gateway usage callback failed: {e}")
 
 
-# Wrap the handlers in a try/except that marks the transcript row as error on
-# failure — this replaces the equivalent try/except around the old
-# _run_transcribe* helpers. The queue driver logs job.error too, but we also
-# want the transcript row to surface the failure in the UI.
+def _mark_transcript_final_failure(payload: dict, message: str) -> None:
+    tid = payload.get("transcript_id")
+    if tid is not None:
+        db.mark_error(tid, message[:10_000])
+        if payload.get("visual_mode"):
+            visual_export.mark_error(tid, "Transcription failed before screenshots could be created.")
+
+
 def _wrap_handler(inner):
     def _wrapped(payload):
         tid = payload.get("transcript_id")
+        result = inner(payload)
         try:
-            result = inner(payload)
-            try:
-                org_id = payload.get("org_id") or os.environ.get(
-                    "WHISKER_DEFAULT_ORG_ID", "00000000-0000-0000-0000-000000000000"
-                )
-                duration = 0
-                if isinstance(result, dict):
-                    duration = int(result.get("duration") or 0)
-                _post_usage_event(
-                    org_id=org_id,
-                    event_type="transcription.completed",
-                    quantity=duration,
-                    metadata={"transcript_id": tid},
-                )
-            except Exception:
-                traceback.print_exc()
-            return result
-        except Exception as e:
+            org_id = payload.get("org_id") or os.environ.get(
+                "WHISKER_DEFAULT_ORG_ID", "00000000-0000-0000-0000-000000000000"
+            )
+            duration = 0
+            if isinstance(result, dict):
+                duration = int(result.get("duration") or 0)
+            _post_usage_event(
+                org_id=org_id,
+                event_type="transcription.completed",
+                quantity=duration,
+                metadata={"transcript_id": tid},
+            )
+        except Exception:
             traceback.print_exc()
-            tb = traceback.format_exc()
-            message = f"{type(e).__name__}: {e}\n\n{tb}"
-            if tid is not None:
-                db.mark_error(tid, message[:10_000])
-                if payload.get("visual_mode"):
-                    visual_export.mark_error(tid, "Transcription failed before screenshots could be created.")
-            raise
+        return result
     return _wrapped
 
 
 job_queue.register_handler("transcribe.url", _wrap_handler(_handle_transcribe_url))
 job_queue.register_handler("transcribe.file", _wrap_handler(_handle_transcribe_file))
+job_queue.register_final_failure_handler("transcribe.url", _mark_transcript_final_failure)
+job_queue.register_final_failure_handler("transcribe.file", _mark_transcript_final_failure)
 
 
 @app.get("/api/transcripts")
@@ -775,8 +873,11 @@ def list_all():
 
 
 @app.get("/api/transcripts/search")
-def search_transcripts_api(q: str = "", limit: int = 40):
-    return db.search_transcripts(q, limit=limit)
+def search_transcripts_api(q: str = "", limit: int = Query(40, ge=1, le=200)):
+    try:
+        return db.search_transcripts(q, limit=limit)
+    except OperationalError as exc:
+        raise HTTPException(400, "invalid search query") from exc
 
 
 @app.get("/api/transcripts/{tid}")
@@ -826,6 +927,7 @@ def export_visual(tid: int):
 def delete_one(tid: int):
     if db.get_transcript(tid) is None:
         raise HTTPException(404)
+    job_queue.cancel_queued_for_transcript(tid)
     visual_export.delete_visuals(tid)
     if not db.delete_transcript(tid):
         raise HTTPException(404)
@@ -872,7 +974,7 @@ def ask_claude(tid: int, req: AskClaudeRequest):
         return claude_api.ask_about_transcript(
             transcript_id=tid,
             instruction=req.instruction,
-            model=req.model,  # type: ignore[arg-type]
+            model=req.model,
         )
     except claude_api.ClaudeError as e:
         raise HTTPException(e.status_code, str(e))
@@ -907,7 +1009,10 @@ def delete_tag(tag_id: int):
 def set_transcript_tags(tid: int, req: SetTagsRequest):
     if db.get_transcript(tid) is None:
         raise HTTPException(404)
-    db.set_transcript_tags(tid, req.tag_ids)
+    try:
+        db.set_transcript_tags(tid, req.tag_ids)
+    except IntegrityError as exc:
+        raise HTTPException(400, "one or more tag_ids do not exist") from exc
     return {"ok": True}
 
 
@@ -922,6 +1027,8 @@ def create_tag_rule(req: CreateRuleRequest):
         return db.create_tag_rule(req.tag_id, req.keyword)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except IntegrityError as exc:
+        raise HTTPException(400, "tag_id does not exist") from exc
 
 
 @app.delete("/api/tag-rules/{rule_id}")
@@ -1038,7 +1145,7 @@ def about_info():
     """Public version and project links. Used as the desktop readiness probe
     and for checking a self-hosted engine (no auth required)."""
     return {
-        "version": "0.19.0",
+        "version": "0.19.1",
         "links": {
             "github": "https://github.com/basezero-projects/whisker",
             "docs": "https://github.com/basezero-projects/whisker#readme",

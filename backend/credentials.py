@@ -89,8 +89,8 @@ def _is_macos() -> bool:
 
 
 def _keychain_save(api_key: str) -> None:
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in api_key):
-        raise ValueError("Gemini API key contains unsupported control characters")
+    if any(ord(ch) < 32 or ord(ch) > 126 for ch in api_key):
+        raise ValueError("Gemini API key must contain printable ASCII characters only")
     escaped = api_key.replace("\\", "\\\\").replace('"', '\\"')
     # Pass via stdin to `security -i` so the raw key never appears in process argv.
     cmd = f'add-generic-password -U -s "{_KEYCHAIN_SERVICE}" -a "{_KEYCHAIN_ACCOUNT}" -w "{escaped}"\n'

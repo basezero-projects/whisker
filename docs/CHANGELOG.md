@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.19.1] - 2026-12-11
+
+### Security
+- **Hardened Ask Claude against command and prompt injection**: `AskClaudeRequest.model` is now strictly validated against the model allowlist, `backend/claude.py` runs the resolved `claude` executable with `shell=False`, and `--dangerously-skip-permissions` was replaced with `--tools ""` and `--no-session-persistence` so untrusted video transcripts cannot invoke Claude Code tools.
+- **Protected all `/api/*` routes from DNS rebinding, CSRF, and symlink file-read bypasses**: Replaced media-only middleware with `protect_api_routes` covering every `/api/*` endpoint (except `/api/about`), strictly parsing `Host` (rejecting `@`/userinfo), blocking `Sec-Fetch-Site: cross-site`, defaulting `backend.cli serve` to `127.0.0.1`, disabling `/api/transcribe-file` in network server mode, resolving symlinks before checking file extensions, and validating `http`/`https` schemes on transcription and playlist endpoints.
+- **Restricted `yt-dlp` browser cookie fallback to YouTube**: `_needs_cookie_fallback` now refuses to extract or send browser/file cookies to non-YouTube hosts, and `visual_export.py` reuses the shared fallback helper instead of duplicating it.
+
+### Fixed
+- **Local-file retranscription (single and batch)**: `POST /api/transcribe-file` now saves `source_path` immediately before enqueueing, and `POST /api/transcripts/retranscribe-errored` dispatches `transcribe.file` vs `transcribe.url` and clears visuals properly.
+- **Audio cache cleanup safety on Windows**: `backend/cleanup.py` now compares normalized case-insensitive paths and aborts without deleting anything if a referenced blob key cannot be resolved.
+- **MCP server connection leaks and search**: `backend/mcp_server.py` now closes SQLite connections via `contextlib.closing()`, opens in read-only URI mode with `busy_timeout=5000` resolved from `DATABASE_URL` (without creating empty DB files), uses FTS5 with escaped `LIKE` fallback, and reads segments from the `segments` table.
+- **SQLite concurrency, atomic job claiming, and event-driven queue**: Added `PRAGMA busy_timeout=15000` and `PRAGMA synchronous=NORMAL`, replaced check-then-update job claiming with atomic `UPDATE ... RETURNING`, replaced 250ms idle SQLite polling in `inproc.py` with an `asyncio.Event`, moved transcript error marking to final job failure (stopping retry-vs-error races), cancelled queued jobs on delete/retranscribe, made `create_tag` and `Settings.save()` atomic, fixed naive-UTC comparison in `get_claude_usage_summary()`, and fixed lowercase `anthropic cloud` correction in `vocab.py`.
+
 ## [0.19.0] - 2026-12-11
 
 ### Added

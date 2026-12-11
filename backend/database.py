@@ -27,6 +27,8 @@ def _make_engine():
         def _set_sqlite_pragmas(dbapi_conn, _):
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=15000")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
     return eng
@@ -42,7 +44,7 @@ _BACKEND_DIR = Path(__file__).resolve().parent
 def _alembic_config() -> AlembicConfig:
     cfg = AlembicConfig(str(_BACKEND_DIR / "alembic.ini"))
     cfg.set_main_option("script_location", str(_BACKEND_DIR / "migrations"))
-    cfg.set_main_option("sqlalchemy.url", config.DATABASE_URL)
+    cfg.set_main_option("sqlalchemy.url", config.DATABASE_URL.replace("%", "%%"))
     return cfg
 
 

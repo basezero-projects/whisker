@@ -1,0 +1,35 @@
+fastapi>=0.136.0
+python-multipart>=0.0.20
+uvicorn[standard]>=0.32.0
+yt-dlp[default]>=2026.8.19
+faster-whisper==1.2.1
+pydantic>=2.13.0
+mcp>=1.27.0
+# "Ask Claude" uses the Claude Code CLI (claude -p), so no Anthropic SDK dep is needed.
+
+# CUDA runtime DLLs (ctranslate2 4.x does not bundle them). Windows pulls
+# cublas64_12.dll and cudnn*.dll via these PyPI packages; transcribe.py adds
+# them to the DLL search path.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+nvidia-cuda-nvrtc-cu12
+
+sqlalchemy>=2.0.36
+alembic>=1.14.0
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
+
+# Engine CLI, Postgres/S3 support, and job queue
+typer>=0.15.0
+httpx>=0.28.0
+boto3>=1.36.0
+procrastinate>=2.10.0
+# psycopg3 with the bundled libpq binary so Postgres works on Linux containers
+# and Windows dev boxes without a system libpq install.
+psycopg[binary]>=3.3.0
+
+# Desktop sidecar packaging
+pyinstaller>=6.10.0
+
+# Optional error reporting (disabled unless SENTRY_DSN is set)
+sentry-sdk[fastapi]>=2.18.0,<3

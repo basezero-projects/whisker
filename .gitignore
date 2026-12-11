@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+
+# App data / models
+*.db
+*.sqlite
+models/
+.cache/
+
+# Env
+.env
+.env.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# PyInstaller sidecar binary and work dirs (large, regenerable)
+build/_pyinstaller-work/
+build/_pyinstaller-dist/
+build/__pycache__/
+build/whisker-engine/
+
+# .NET / Avalonia desktop shell
+desktop/bin/
+desktop/obj/
+desktop/Resources/engine/
+desktop/publish/
+desktop/Releases/
+*.user
+desktop/build-release.log
+*.lscache

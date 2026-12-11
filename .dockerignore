@@ -1,0 +1,22 @@
+# Keep the build context small
+.git/
+.github/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+desktop/
+build/
+**/__pycache__/
+**/.pytest_cache/
+**/.mypy_cache/
+backend/.venv/
+*.log
+*.db
+*.db-wal
+*.db-shm
+docs/
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/

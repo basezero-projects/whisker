@@ -1,0 +1,83 @@
+"""Smoke tests for the `whisker-engine` CLI entrypoint."""
+from typer.testing import CliRunner
+
+from backend.cli import app
+
+
+runner = CliRunner()
+
+
+def test_help_lists_all_subcommands():
+    res = runner.invoke(app, ["--help"])
+    assert res.exit_code == 0
+    for sub in ("serve", "worker", "mcp", "migrate"):
+        assert sub in res.stdout
+
+
+def test_migrate_runs_alembic_to_head(tmp_db_url):
+    """migrate subcommand should run Alembic upgrade head against the
+    DATABASE_URL from the environment."""
+    res = runner.invoke(app, ["migrate"])
+    assert res.exit_code == 0, res.stdout
+
+
+def test_serve_command_wires_uvicorn(monkeypatch):
+    """serve subcommand should hand off to uvicorn.run with our FastAPI app
+    AFTER running migrations (Phase 3: makes the sidecar binary one-step).
+    We patch both uvicorn.run and database.run_migrations to capture the
+    calls without actually starting a server or touching the DB."""
+    import backend.cli as cli_mod
+    from backend import database
+
+    captured = {}
+
+    def fake_run(app_ref, **kwargs):
+        captured["app_ref"] = app_ref
+        captured["kwargs"] = kwargs
+
+    monkeypatch.setattr(cli_mod.uvicorn, "run", fake_run)
+
+    migrate_calls = {"n": 0}
+
+    def fake_migrate():
+        migrate_calls["n"] += 1
+
+    monkeypatch.setattr(database, "run_migrations", fake_migrate)
+
+    res = runner.invoke(app, ["serve", "--host", "0.0.0.0", "--port", "9999"])
+    assert res.exit_code == 0, res.stdout
+    assert captured["app_ref"] == "backend.main:app"
+    assert captured["kwargs"]["host"] == "0.0.0.0"
+    assert captured["kwargs"]["port"] == 9999
+    assert migrate_calls["n"] == 1
+
+
+def test_worker_command_starts_loop(monkeypatch):
+    """worker subcommand should register the transcribe handlers and enter the
+    worker loop. We patch the loop to return immediately so the test finishes."""
+    import backend.cli as cli_mod
+
+    started = {"n": 0}
+
+    async def fake_loop():
+        started["n"] += 1
+
+    monkeypatch.setattr(cli_mod, "_run_worker_forever", fake_loop)
+    res = runner.invoke(app, ["worker"])
+    assert res.exit_code == 0, res.stdout
+    assert started["n"] == 1
+
+
+def test_mcp_command_invokes_mcp_run(monkeypatch):
+    """mcp subcommand should call backend.mcp_server.run()."""
+    from backend import mcp_server
+
+    called = {"n": 0}
+
+    def fake_run():
+        called["n"] += 1
+
+    monkeypatch.setattr(mcp_server, "run", fake_run)
+    res = runner.invoke(app, ["mcp"])
+    assert res.exit_code == 0, res.stdout
+    assert called["n"] == 1

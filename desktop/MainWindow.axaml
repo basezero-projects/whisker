@@ -1,0 +1,111 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="1200" d:DesignHeight="800"
+        x:Class="Whisker.Desktop.MainWindow"
+        Title=""
+        Icon="/Assets/icon.ico"
+        Width="1200" Height="800"
+        MinWidth="480" MinHeight="400"
+        Background="#0a0a0a"
+        ExtendClientAreaToDecorationsHint="True"
+        ExtendClientAreaTitleBarHeightHint="32">
+    <Window.Styles>
+        <!-- Slow breath pulse on the gold accent rail. ~1.8s cycle reads as
+             "intentional motion" rather than "loading spinner" anxiety. -->
+        <Style Selector="Border.accentRail">
+            <Style.Animations>
+                <Animation Duration="0:0:2.0" IterationCount="Infinite" Easing="SineEaseInOut">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="0.18" />
+                    </KeyFrame>
+                    <KeyFrame Cue="50%">
+                        <Setter Property="Opacity" Value="1.0" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="0.18" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+
+        <!-- Subtle dim+brighten on the wordmark, slightly slower than the rail
+             so they don't feel mechanically synced. -->
+        <Style Selector="TextBlock.wordmark">
+            <Style.Animations>
+                <Animation Duration="0:0:3.2" IterationCount="Infinite" Easing="SineEaseInOut">
+                    <KeyFrame Cue="0%">
+                        <Setter Property="Opacity" Value="0.78" />
+                    </KeyFrame>
+                    <KeyFrame Cue="50%">
+                        <Setter Property="Opacity" Value="1.0" />
+                    </KeyFrame>
+                    <KeyFrame Cue="100%">
+                        <Setter Property="Opacity" Value="0.78" />
+                    </KeyFrame>
+                </Animation>
+            </Style.Animations>
+        </Style>
+    </Window.Styles>
+
+    <Grid Name="RootGrid">
+        <!-- Focus sink: a 1px focusable panel that absorbs window-activation
+             focus before Avalonia tries to focus the NativeWebView. Without
+             this, when the window minimizes and restores, the FocusManager
+             routes focus to the WebView whose CoreWebView2Controller is in
+             a transitional state, and MoveFocus throws E_INVALIDARG and
+             crashes the app. Sink stays in tree forever. -->
+        <Panel Name="FocusSink" Focusable="True" Width="1" Height="1"
+               HorizontalAlignment="Left" VerticalAlignment="Top"
+               Background="Transparent" />
+
+        <!-- Loading overlay. Radial gradient lifts the center subtly so the
+             wordmark sits in a soft pool of light, not a flat black void.
+             The NativeWebView is intentionally NOT in the tree until the
+             engine reports ready — its WebView2 HWND would paint over this
+             entire surface even with IsVisible=False. -->
+        <Border Name="LoadingOverlay" PointerPressed="LoadingOverlay_PointerPressed">
+            <Border.Background>
+                <!-- Vertical vignette: subtly lighter band through the middle
+                     so the wordmark sits in a soft pool of light, darker
+                     toward the edges. Cheaper than a radial brush and reads
+                     the same on a 16:9 window. -->
+                <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                    <GradientStop Offset="0.0" Color="#070707" />
+                    <GradientStop Offset="0.45" Color="#161616" />
+                    <GradientStop Offset="0.55" Color="#161616" />
+                    <GradientStop Offset="1.0" Color="#070707" />
+                </LinearGradientBrush>
+            </Border.Background>
+
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="22">
+                <!-- Wordmark. FontWeight Light + tight tracking via Run -->
+                <TextBlock Classes="wordmark"
+                           Text="WHISKER"
+                           FontSize="44"
+                           FontWeight="Light"
+                           LetterSpacing="14"
+                           Foreground="#d4af37"
+                           HorizontalAlignment="Center" />
+
+                <!-- Pulsing gold accent rail. 220x1 hairline. -->
+                <Border Classes="accentRail"
+                        Width="220" Height="1"
+                        Background="#d4af37"
+                        HorizontalAlignment="Center" />
+
+                <!-- Status line. Muted gray, ALL CAPS via uppercased text,
+                     small font, wide letter-spacing for an instrument-panel
+                     feel rather than a generic "Loading...". -->
+                <TextBlock Name="StatusText"
+                           Text="STARTING ENGINE"
+                           FontSize="11"
+                           FontWeight="Medium"
+                           LetterSpacing="3.5"
+                           Foreground="#7a7a7a"
+                           HorizontalAlignment="Center" />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

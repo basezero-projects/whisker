@@ -8,7 +8,7 @@
 - **Automated Windows and macOS GitHub Release workflow**: Added `.github/workflows/release.yml` (triggered on `v*.*.*` tags or manual dispatch) to build and publish both `win-x64` (`Whisker-win-Setup.exe` + `releases.win.json`) and `osx-arm64` (`Whisker-osx.pkg` + `Whisker-osx-Portable.zip` + `releases.osx.json`) to the same GitHub Release, plus a new `macos` CI job in `.github/workflows/ci.yml` and a top-level **Download** section in `README.md`.
 
 ### Fixed
-- **macOS release artifact upload in `.github/workflows/release.yml`**: Replaced bash 4 `mapfile` with a bash 3.2-compatible `while read` loop for macOS runners and added a `platforms` selector (`all`, `windows`, `macos`) to manual `workflow_dispatch` runs.
+- **macOS release artifact upload and publish step in `.github/workflows/release.yml`**: Replaced bash 4 `mapfile` with a bash 3.2-compatible `while read` loop for macOS runners, passed `--repo` explicitly in the `publish` job so `gh release edit` works without a checkout step, and added a `platforms` selector (`all`, `windows`, `macos`) to manual `workflow_dispatch` runs.
 
 ### Changed
 - **Windows Velopack release channel**: Changed `desktop/build-release.ps1` default channel from `stable` to `win` (`releases.win.json`) so Windows and macOS (`osx` / `releases.osx.json`) share one GitHub Release without colliding and match Velopack's default platform channels automatically.

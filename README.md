@@ -39,7 +39,7 @@ Grab the latest prebuilt desktop installer from [GitHub Releases](https://github
 | Platform | Download | Notes |
 | :--- | :--- | :--- |
 | **Windows (x64)** | `Whisker-win-Setup.exe` | Includes CUDA runtime for NVIDIA GPUs and falls back to CPU `int8` automatically. |
-| **macOS (Apple Silicon)** | `Whisker-osx.pkg` or `Whisker-osx-Portable.zip` | Runs locally on Apple Silicon CPU (`int8`). Unsigned build: on first open run `xattr -cr /Applications/Whisker.app` (or right-click -> Open). |
+| **macOS (Apple Silicon)** | `Whisker-osx-Setup.pkg` or `Whisker-osx-Portable.zip` | Runs locally on Apple Silicon CPU (`int8`). Unsigned build: on first open run `xattr -cr /Applications/Whisker.app` (or right-click -> Open). |
 
 **Runtime prerequisites on your machine:** `ffmpeg` and `node` on `PATH` (for media handling and `yt-dlp` video extraction).
 

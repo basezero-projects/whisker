@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.1] - 2026-12-11
+
+### Added
+- **README visuals and navigation**: Added dark/light theme-aware Whisker SVG logo lockups (`docs/assets/logo-dark.svg`, `docs/assets/logo-light.svg`), centered status and stack badges, quick-jump section links, an app interface screenshot (`docs/assets/screenshot.png`), a feature summary table, and a Mermaid architecture diagram in `README.md`.
+
+### Fixed
+- **Backend tests and fresh-clone startup without `frontend/dist`**: `backend/main.py` now skips mounting `StaticFiles` when `frontend/dist` has not been built yet, `backend/tests/test_migrations.py` invokes Alembic with `sys.executable` instead of a hardcoded Windows `.venv` path, and `backend/tests/test_database.py` compares parsed SQLAlchemy URLs via `make_url` so newer SQLAlchemy versions pass on Windows CI.
+
 ## [0.18.0] - 2026-12-11
 
 ### Added

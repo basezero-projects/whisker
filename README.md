@@ -1,17 +1,63 @@
-# Whisker
+<div align="center">
 
-Local video and audio transcription with a searchable SQLite library, inline audio playback, visual screenshot transcripts, Gemini media Q&A, Ask Claude, and a Claude Code MCP server. Runs as a Windows desktop app or as a self-hosted Docker web app.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg">
+  <img alt="Whisker" src="docs/assets/logo-dark.svg" width="280">
+</picture>
 
-## What it does
+<br/>
 
-- **Local transcription**: Paste a YouTube/video URL, playlist URL, or pick a local audio/video file. Downloads via `yt-dlp` and transcribes locally with `faster-whisper` (NVIDIA CUDA when available, automatic CPU `int8` fallback otherwise).
-- **Library and playback**: Full-text search (SQLite FTS5), tags, queue management, and inline audio playback synced to transcript timestamps.
-- **Visual transcripts**: Optional visual mode captures screenshots at visual cues in videos and exports portable Markdown alongside matched JPEGs.
-- **Whisker Studio (BYOK Gemini)**: Open a local audio/video file (up to 2 GB) or a YouTube URL and ask Gemini questions about it using your own Gemini API key, with saved sessions and timestamped notes.
-- **Ask Claude**: Ask one-shot questions about any transcript from the toolbar. Shells out to the local `claude` CLI (`claude -p`), using your existing Claude login with no API key required.
-- **MCP server**: Read-only stdio MCP server (`backend/mcp_server.py`) that lets Claude Code or other MCP clients list, search, and read transcripts directly from the local SQLite database.
+[![CI](https://github.com/basezero-projects/whisker/actions/workflows/ci.yml/badge.svg)](https://github.com/basezero-projects/whisker/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
+![Windows](https://img.shields.io/badge/Windows-.NET%2010%20%2B%20Avalonia-0ea5e9)
+![Docker](https://img.shields.io/badge/Docker-Self--Hosted-2563eb)
+![Whisper](https://img.shields.io/badge/faster--whisper-CUDA%20%7C%20CPU-f97316)
+
+<p>
+  <a href="#features">Features</a> &middot;
+  <a href="#run-in-development">Quick Start</a> &middot;
+  <a href="#build-the-windows-desktop-app">Windows Build</a> &middot;
+  <a href="#self-host-with-docker">Docker</a> &middot;
+  <a href="#claude-code-mcp-server">MCP Server</a>
+</p>
+
+</div>
+
+Transcribe videos, playlists, and local audio files on your own hardware, search everything instantly in a local SQLite library, and query your transcripts from Claude Code or Gemini without paying per-minute cloud transcription fees. Runs as a Windows desktop app or as a self-hosted Docker web app.
+
+<p align="center">
+  <img src="docs/assets/screenshot.png" alt="Whisker desktop interface showing the searchable transcript history, tag filters, action toolbar, and timestamped transcript reader" width="100%" />
+</p>
+
+## Features
+
+| Feature | Details |
+| :--- | :--- |
+| **Local transcription** | Paste a video URL, playlist URL, or pick a local audio/video file. Downloads via `yt-dlp` and transcribes locally with `faster-whisper` (NVIDIA CUDA `float16` when available, automatic CPU `int8` fallback otherwise). |
+| **Library and playback** | SQLite + FTS5 full-text search across titles and transcript bodies, custom tags, auto-tag rules, queue management, and inline audio playback synced to timestamps. |
+| **Visual transcripts** | Optional visual mode extracts matched keyframe screenshots at visual cues in videos and exports portable Markdown alongside JPEGs. |
+| **Whisker Studio (BYOK Gemini)** | Open a local audio/video file (up to 2 GB) or a YouTube link and ask Gemini questions about it using your own Gemini API key, with saved sessions and timestamped notes. |
+| **Ask Claude** | One-shot Q&A over any transcript right from the toolbar. Shells out to the local `claude` CLI (`claude -p`), using your existing Claude login with no API key required. |
+| **Claude Code MCP server** | Read-only stdio MCP server (`backend/mcp_server.py`) so Claude Code or any MCP client can list, search, and read transcripts from the same SQLite database while the app is open. |
 
 ## Architecture
+
+```mermaid
+flowchart LR
+    UI["Avalonia 12 Desktop Shell (.NET 10)<br/>or Browser / Phone (Docker)"]
+    API["FastAPI Engine (Python 3.11+)<br/>React 18 + Vite UI"]
+    W["faster-whisper (CUDA / CPU)<br/>+ yt-dlp + ffmpeg"]
+    DB[("SQLite WAL + FTS5<br/>(or Postgres + S3)")]
+    AI["Ask Claude (claude CLI)<br/>Studio (BYOK Gemini)"]
+    MCP["MCP Server (stdio)<br/>Claude Code / MCP Clients"]
+
+    UI <--> API
+    API --> W
+    API <--> DB
+    API --> AI
+    MCP --> DB
+```
 
 - `desktop/`: Avalonia 12 + .NET 10 + Velopack Windows desktop shell hosting the UI in WebView2 and managing the Python engine sidecar via a Win32 Job Object (`KILL_ON_JOB_CLOSE`).
 - `frontend/`: React 18 + Vite 5 + Tailwind CSS 4 UI, bundled into `frontend/dist/` and served by FastAPI.
@@ -101,7 +147,7 @@ To run the Avalonia shell directly during development without packaging:
 dotnet run --project desktop/Whisker.Desktop.csproj
 ```
 
-(The shell expects `whisker-engine.exe` next to its output under `Resources/engine/`, or run `desktop/build-release.ps1` once to stage it.)
+The shell expects `whisker-engine.exe` under `Resources/engine/` next to its build output (or run `desktop/build-release.ps1` once to stage it).
 
 ## Self-host with Docker
 
@@ -120,18 +166,20 @@ Open `http://localhost:8765`.
 
 ## Storage and configuration
 
-On Windows desktop, all local data lives under `%APPDATA%\whisker\`:
+On Windows desktop, all local data lives under `%APPDATA%\whisker\` (on Linux/macOS: `~/.local/share/whisker/`):
 
 - `transcripts.db`: SQLite database (WAL mode, FTS5 full-text index)
 - `audio/`: Cached audio files for inline playback
+- `visuals/`: Extracted screenshots for visual transcripts
 - `settings.json`: Selected Whisper model, compute device, and UI preferences
 - `credentials.json`: DPAPI-encrypted Gemini API key (Windows only; you can also set `GEMINI_API_KEY` in the environment)
 
 Key environment variables (see `.env.example` for the full list):
 
 - `WHISPER_MODEL` (default `large-v3`), `WHISPER_DEVICE` (`cuda` or `cpu`), `WHISPER_COMPUTE` (`float16` or `int8`)
-- `WHISKER_DATA_DIR`: Override the SQLite/audio data directory
-- `WHISKER_HOST` (default `127.0.0.1`) and `WHISKER_PORT` (default `8765`)
+- `DATABASE_URL`: Override the SQLite path or point to PostgreSQL
+- `BLOB_URL`: Override the local audio cache directory or point to S3/MinIO
+- `WHISKER_PORT` (default `8765`)
 - `GEMINI_API_KEY`: Optional fallback key for Whisker Studio
 
 ## Claude Code MCP server

@@ -1,16 +1,14 @@
-"""Alembic migrations — run forward on a fresh DB, verify expected schema."""
+"""Alembic migrations: run forward on a fresh DB, verify expected schema."""
 import subprocess
+import sys
 from pathlib import Path
 
 from sqlalchemy import create_engine, inspect
 
 
 def _alembic(args: list[str], cwd: Path):
-    # Resolve to absolute path — Windows subprocess doesn't search cwd for
-    # the executable, so a relative python.exe path triggers WinError 2.
-    py = (cwd / "backend" / ".venv" / "Scripts" / "python.exe").resolve()
     r = subprocess.run(
-        [str(py), "-m", "alembic"] + args,
+        [sys.executable, "-m", "alembic"] + args,
         cwd=cwd,
         capture_output=True,
         text=True,

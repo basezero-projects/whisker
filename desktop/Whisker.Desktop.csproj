@@ -7,7 +7,7 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <RootNamespace>Whisker.Desktop</RootNamespace>
     <AssemblyName>Whisker</AssemblyName>
-    <Version>0.18.0</Version>
+    <Version>0.18.1</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <ApplicationIcon Condition="Exists('Assets\icon.ico')">Assets\icon.ico</ApplicationIcon>
   </PropertyGroup>

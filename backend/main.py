@@ -1038,7 +1038,7 @@ def about_info():
     """Public version and project links. Used as the desktop readiness probe
     and for checking a self-hosted engine (no auth required)."""
     return {
-        "version": "0.18.0",
+        "version": "0.18.1",
         "links": {
             "github": "https://github.com/basezero-projects/whisker",
             "docs": "https://github.com/basezero-projects/whisker#readme",
@@ -1131,5 +1131,6 @@ def favicon():
     raise HTTPException(404)
 
 
-# Static mount last so API routes win
-app.mount("/", StaticFiles(directory=_FRONTEND_DIST, html=True), name="static")
+# Static mount last so API routes win (skipped when frontend/dist is not built yet)
+if os.path.isdir(_FRONTEND_DIST):
+    app.mount("/", StaticFiles(directory=_FRONTEND_DIST, html=True), name="static")

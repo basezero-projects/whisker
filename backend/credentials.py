@@ -1,13 +1,20 @@
-"""User-scoped encrypted credentials for the Windows desktop app."""
+"""User-scoped encrypted credentials for the desktop app (Windows DPAPI and macOS Keychain)."""
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 
 from backend import config
+
+if os.name == "nt":
+    from ctypes import wintypes
+
+    class _DataBlob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
 
 
 _KEY_FILE = "gemini-api-key.dpapi"
@@ -15,9 +22,10 @@ _ENTROPY = b"Whisker Gemini API key v1"
 _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 _MAX_API_KEY_CHARS = 512
 
-
-class _DataBlob(ctypes.Structure):
-    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+_KEYCHAIN_BIN = "/usr/bin/security"
+_KEYCHAIN_SERVICE = "Whisker"
+_KEYCHAIN_ACCOUNT = "gemini-api-key"
+_KEYCHAIN_ERR_ITEM_NOT_FOUND = 44
 
 
 def _blob(data: bytes) -> tuple[_DataBlob, object]:
@@ -28,7 +36,7 @@ def _blob(data: bytes) -> tuple[_DataBlob, object]:
 
 def _dpapi(operation: str, data: bytes) -> bytes:
     if os.name != "nt":
-        raise RuntimeError("Saved API keys require Windows DPAPI")
+        raise RuntimeError("Saved API keys require Windows DPAPI or macOS Keychain")
     source, source_buffer = _blob(data)
     entropy, entropy_buffer = _blob(_ENTROPY)
     output = _DataBlob()
@@ -76,12 +84,80 @@ def _path() -> Path:
     return config.APP_DATA / _KEY_FILE
 
 
+def _is_macos() -> bool:
+    return sys.platform == "darwin"
+
+
+def _keychain_save(api_key: str) -> None:
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in api_key):
+        raise ValueError("Gemini API key contains unsupported control characters")
+    escaped = api_key.replace("\\", "\\\\").replace('"', '\\"')
+    # Pass via stdin to `security -i` so the raw key never appears in process argv.
+    cmd = f'add-generic-password -U -s "{_KEYCHAIN_SERVICE}" -a "{_KEYCHAIN_ACCOUNT}" -w "{escaped}"\n'
+    result = subprocess.run(
+        [_KEYCHAIN_BIN, "-i"],
+        input=cmd,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip() or f"exit {result.returncode}"
+        raise RuntimeError(f"Could not save key to macOS Keychain: {detail}")
+
+
+def _keychain_load() -> str | None:
+    try:
+        result = subprocess.run(
+            [
+                _KEYCHAIN_BIN,
+                "find-generic-password",
+                "-s",
+                _KEYCHAIN_SERVICE,
+                "-a",
+                _KEYCHAIN_ACCOUNT,
+                "-w",
+            ],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    value = (result.stdout or "").strip()
+    return value or None
+
+
+def _keychain_delete() -> None:
+    result = subprocess.run(
+        [
+            _KEYCHAIN_BIN,
+            "delete-generic-password",
+            "-s",
+            _KEYCHAIN_SERVICE,
+            "-a",
+            _KEYCHAIN_ACCOUNT,
+        ],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode not in (0, _KEYCHAIN_ERR_ITEM_NOT_FOUND):
+        detail = (result.stderr or result.stdout or "").strip() or f"exit {result.returncode}"
+        raise RuntimeError(f"Could not delete key from macOS Keychain: {detail}")
+
+
 def save_gemini_api_key(api_key: str) -> None:
     api_key = api_key.strip()
     if not api_key:
         raise ValueError("Gemini API key is required")
     if len(api_key) > _MAX_API_KEY_CHARS:
         raise ValueError("Gemini API key is too long")
+    if _is_macos():
+        _keychain_save(api_key)
+        return
     encrypted = _protect(api_key.encode("utf-8"))
     path = _path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -104,6 +180,8 @@ def save_gemini_api_key(api_key: str) -> None:
 
 
 def load_gemini_api_key() -> str | None:
+    if _is_macos():
+        return _keychain_load()
     path = _path()
     try:
         encrypted = path.read_bytes()
@@ -119,4 +197,7 @@ def load_gemini_api_key() -> str | None:
 
 
 def delete_gemini_api_key() -> None:
+    if _is_macos():
+        _keychain_delete()
+        return
     _path().unlink(missing_ok=True)

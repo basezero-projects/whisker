@@ -22,6 +22,7 @@ import { useSidebarWidth } from "@/hooks/useSidebarWidth";
 import { useSidebarPinned } from "@/hooks/useSidebarPinned";
 import { useWindowTitle } from "@/hooks/useWindowTitle";
 import { useKeyboardShortcut } from "@/hooks/useKeyboard";
+import { useUpdater } from "@/hooks/useUpdater";
 import { api } from "@/lib/api";
 
 // Very loose URL match: the shortcut only fires when a non-input element is
@@ -43,6 +44,24 @@ export default function App() {
   const { open: drawerOpen, setOpen: setDrawerOpen, openDrawer, closeDrawer } = useDrawer();
   const sidebar = useSidebarWidth();
   const sidebarPinned = useSidebarPinned();
+  const updater = useUpdater();
+  const lastUpdateErrorRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const err = updater.state.status === "error" && updater.state.isManual ? updater.state.error : null;
+    if (err && err !== lastUpdateErrorRef.current) {
+      lastUpdateErrorRef.current = err;
+      toast.error(`Update failed: ${err}`, {
+        action: {
+          label: "Try again",
+          onClick: () => updater.checkForUpdates(),
+        },
+        onDismiss: () => updater.dismissError(),
+      });
+    } else if (!err) {
+      lastUpdateErrorRef.current = null;
+    }
+  }, [updater]);
 
   const [studioOpen, setStudioOpen] = useState(false);
 
@@ -395,6 +414,7 @@ export default function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenStudio={() => setStudioOpen((open) => !open)}
         studioActive={studioOpen}
+        updater={updater}
       />
       <ModelLoadBanner />
     </>
@@ -482,7 +502,7 @@ export default function App() {
         />
       )}
       <ShortcutHelpDialog open={helpOpen} onOpenChange={setHelpOpen} hideTrigger />
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} updater={updater} />
       <DuplicateDialog
         existing={dupDialog}
         onOpen={handleDupOpen}

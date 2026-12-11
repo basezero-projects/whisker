@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle2, KeyRound, LoaderCircle, Trash2 } from "lucide-react";
+import { CheckCircle2, Download, KeyRound, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -11,18 +11,21 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { publishMediaKeyStatus, useMediaKeyStatus } from "@/hooks/useMediaKeyStatus";
+import type { UpdaterHandle } from "@/hooks/useUpdater";
 import { api } from "@/lib/api";
+import { isMac } from "@/lib/platform";
 import type { AppSettings } from "@/lib/types";
 
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  updater?: UpdaterHandle;
 }
 
 const SELECT_CLASS =
   "h-9 w-full bg-bg-elevated-2 border border-border-hairline rounded-md px-2.5 text-[13px] text-fg focus:outline-none focus:border-border-strong appearance-none cursor-pointer";
 
-export function SettingsDialog({ open, onOpenChange }: Props) {
+export function SettingsDialog({ open, onOpenChange, updater }: Props) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [model, setModel] = useState("");
   const [device, setDevice] = useState<"auto" | "cuda" | "cpu">("auto");
@@ -222,7 +225,9 @@ export function SettingsDialog({ open, onOpenChange }: Props) {
                     <KeyRound className="h-3.5 w-3.5" /> Gemini API key
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-fg-subtle">
-                    Saved in Windows encrypted storage. Whisker never shows the stored key.
+                    {isMac
+                      ? "Saved in macOS Keychain. Whisker never shows the stored key."
+                      : "Saved in Windows encrypted storage. Whisker never shows the stored key."}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-fg-muted" aria-live="polite">
@@ -280,6 +285,72 @@ export function SettingsDialog({ open, onOpenChange }: Props) {
                 </Button>
               </div>
             </section>
+
+            {updater?.inDesktopHost && (
+              <section className="space-y-2.5 border-t border-border-hairline pt-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-fg-muted">
+                      <RefreshCw className="h-3.5 w-3.5" /> Updates
+                    </div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-fg-subtle">
+                      {updater.state.currentVersion ? `Whisker v${updater.state.currentVersion}` : "Desktop app"}
+                      {!updater.supported && " (automatic updates are active on installed builds)"}
+                    </p>
+                  </div>
+                  {updater.supported && (
+                    <div className="flex shrink-0 items-center gap-2">
+                      {updater.state.status === "ready" ||
+                      updater.state.status === "downloading" ||
+                      updater.state.status === "installing" ? (
+                        <Button
+                          variant="outline"
+                          onClick={updater.installNow}
+                          disabled={
+                            updater.state.status === "installing" ||
+                            (updater.state.status === "downloading" && updater.state.installQueued)
+                          }
+                        >
+                          {updater.state.status === "installing" ||
+                          (updater.state.status === "downloading" && updater.state.installQueued) ? (
+                            <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          {updater.state.status === "installing"
+                            ? "Restarting..."
+                            : updater.state.status === "downloading" && updater.state.installQueued
+                              ? updater.state.progress > 0
+                                ? `Getting update ${updater.state.progress}%...`
+                                : "Getting update..."
+                              : `Update now · v${updater.state.availableVersion ?? ""}`}
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          onClick={updater.checkForUpdates}
+                          disabled={updater.state.status === "checking"}
+                        >
+                          {updater.state.status === "checking" && (
+                            <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          {updater.state.status === "checking"
+                            ? "Checking..."
+                            : updater.state.status === "up_to_date"
+                              ? "Up to date"
+                              : "Check for updates"}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {updater.state.status === "error" && updater.state.error && (
+                  <p role="alert" className="text-[11px] text-danger">
+                    Update check failed: {updater.state.error}
+                  </p>
+                )}
+              </section>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-border-hairline">
               <Button

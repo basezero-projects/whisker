@@ -1,12 +1,12 @@
-# Whisker desktop — Velopack release builder.
+# Whisker desktop: Velopack release builder for Windows (win-x64).
 #
-# Produces a Velopack release pack (Setup.exe + delta) under desktop/Releases/.
-# Bundles the PyInstaller-built whisker-engine.exe alongside the .NET shell so
-# the engine and shell ship + auto-update together as one package.
+# Produces a Velopack release pack (Setup.exe + nupkg + releases.win.json) under
+# desktop/Releases/. Bundles the PyInstaller-built whisker-engine.exe alongside
+# the .NET shell so the engine and shell install and auto-update together.
 #
 # Usage:
 #   pwsh ./build-release.ps1                  # uses Whisker.Desktop.csproj <Version>
-#   pwsh ./build-release.ps1 -Version 0.17.1  # explicit override
+#   pwsh ./build-release.ps1 -Version 0.19.0  # explicit override
 #   pwsh ./build-release.ps1 -Delta normal    # shell-only release, engine unchanged
 #
 # Prereqs:
@@ -21,7 +21,9 @@
 [CmdletBinding()]
 param(
     [string]$Version = $null,
-    [string]$Channel = "stable",
+    # Velopack's default Windows channel is "win" (produces releases.win.json),
+    # which lets Windows and macOS ("osx") share one GitHub Release cleanly.
+    [string]$Channel = "win",
     [string]$ReleaseDir = "$PSScriptRoot/Releases",
     [string]$PublishDir = "$PSScriptRoot/publish",
     [switch]$SkipEngine,
@@ -98,6 +100,10 @@ $vpkArgs = @(
     "--channel", $Channel,
     "--delta", $Delta
 )
+$iconPath = Join-Path $PSScriptRoot "Assets/icon.ico"
+if (Test-Path $iconPath) {
+    $vpkArgs += @("--icon", $iconPath)
+}
 
 # Optional: pass -SignParams via $env:VELOPACK_SIGN_PARAMS for Azure Trusted Signing
 if ($env:VELOPACK_SIGN_PARAMS) {

@@ -9,26 +9,41 @@
 <br/>
 
 [![CI](https://github.com/basezero-projects/whisker/actions/workflows/ci.yml/badge.svg)](https://github.com/basezero-projects/whisker/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/basezero-projects/whisker?color=d4af37)](https://github.com/basezero-projects/whisker/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-22c55e)](LICENSE)
-![Windows](https://img.shields.io/badge/Windows-.NET%2010%20%2B%20Avalonia-0ea5e9)
+![Platforms](https://img.shields.io/badge/Windows%20%7C%20macOS-.NET%2010%20%2B%20Avalonia-0ea5e9)
 ![Docker](https://img.shields.io/badge/Docker-Self--Hosted-2563eb)
 ![Whisper](https://img.shields.io/badge/faster--whisper-CUDA%20%7C%20CPU-f97316)
 
 <p>
+  <a href="#download">Download</a> &middot;
   <a href="#features">Features</a> &middot;
   <a href="#run-in-development">Quick Start</a> &middot;
-  <a href="#build-the-windows-desktop-app">Windows Build</a> &middot;
+  <a href="#build-from-source">Build</a> &middot;
   <a href="#self-host-with-docker">Docker</a> &middot;
   <a href="#claude-code-mcp-server">MCP Server</a>
 </p>
 
 </div>
 
-Transcribe videos from YouTube, TikTok, Instagram, Facebook, X, Twitch, or any other site supported by `yt-dlp` (plus playlists and local audio/video files) on your own hardware, search everything instantly in a local SQLite library, and query your transcripts from Claude Code or Gemini without paying per-minute cloud transcription fees. Runs as a Windows desktop app or as a self-hosted Docker web app.
+Transcribe videos from YouTube, TikTok, Instagram, Facebook, X, Twitch, or any other site supported by `yt-dlp` (plus playlists and local audio/video files) on your own hardware, search everything instantly in a local SQLite library, and query your transcripts from Claude Code or Gemini without paying per-minute cloud transcription fees. Runs as a Windows or macOS desktop app with automatic updates, or as a self-hosted Docker web app.
 
 <p align="center">
   <img src="docs/assets/screenshot.png" alt="Whisker desktop interface showing the searchable transcript history, tag filters, action toolbar, and timestamped transcript reader" width="100%" />
 </p>
+
+## Download
+
+Grab the latest prebuilt desktop installer from [GitHub Releases](https://github.com/basezero-projects/whisker/releases/latest):
+
+| Platform | Download | Notes |
+| :--- | :--- | :--- |
+| **Windows (x64)** | `Whisker-win-Setup.exe` | Includes CUDA runtime for NVIDIA GPUs and falls back to CPU `int8` automatically. |
+| **macOS (Apple Silicon)** | `Whisker-osx.pkg` or `Whisker-osx-Portable.zip` | Runs locally on Apple Silicon CPU (`int8`). Unsigned build: on first open run `xattr -cr /Applications/Whisker.app` (or right-click -> Open). |
+
+**Runtime prerequisites on your machine:** `ffmpeg` and `node` on `PATH` (for media handling and `yt-dlp` video extraction).
+
+**Automatic updates:** Installed desktop builds check GitHub Releases automatically in the background, pre-download new versions quietly, and show an **Update now** button in the title bar so you never have to re-download installers by hand. You can also trigger a manual check anytime under **Settings -> Updates**.
 
 ## Features
 
@@ -59,7 +74,7 @@ flowchart LR
     MCP --> DB
 ```
 
-- `desktop/`: Avalonia 12 + .NET 10 + Velopack Windows desktop shell hosting the UI in WebView2 and managing the Python engine sidecar via a Win32 Job Object (`KILL_ON_JOB_CLOSE`).
+- `desktop/`: Avalonia 12 + .NET 10 + Velopack desktop shell (Windows and macOS) hosting the UI in WebView2 / WKWebView and managing the Python engine sidecar.
 - `frontend/`: React 18 + Vite 5 + Tailwind CSS 4 UI, bundled into `frontend/dist/` and served by FastAPI.
 - `backend/`: Python 3.11+ FastAPI engine (`faster-whisper`, `yt-dlp`, SQLAlchemy 2.0 + Alembic + SQLite FTS5), CLI (`backend.cli`), and MCP server (`backend.mcp_server`).
 - `build/`: PyInstaller spec (`build/whisker-engine.spec`) for packaging the standalone `whisker-engine.exe` sidecar.
@@ -112,7 +127,9 @@ npm run dev
 
 Open `http://localhost:5173` in a browser, or run the Avalonia desktop shell against the built frontend and sidecar.
 
-## Build the Windows desktop app
+## Build from source
+
+### Windows (`win-x64`)
 
 1. Build the frontend bundle:
 
@@ -149,6 +166,30 @@ dotnet run --project desktop/Whisker.Desktop.csproj
 
 The shell expects `whisker-engine.exe` under `Resources/engine/` next to its build output (or run `desktop/build-release.ps1` once to stage it).
 
+### macOS (`osx-arm64`)
+
+1. Install Python deps (NVIDIA CUDA wheels are skipped automatically on macOS), build the frontend, and package the engine:
+
+```bash
+python3 -m venv backend/.venv
+backend/.venv/bin/pip install -r backend/requirements.txt
+(cd frontend && npm ci && npm run build)
+backend/.venv/bin/python -m PyInstaller --noconfirm \
+  --distpath build/_pyinstaller-dist \
+  --workpath build/_pyinstaller-work \
+  build/whisker-engine.spec
+```
+
+2. Package the macOS `.pkg` and `-Portable.zip` with Velopack (`dotnet tool install --global vpk`):
+
+```bash
+bash desktop/build-release-macos.sh
+```
+
+### Publishing a new release
+
+Pushing a tag (`git tag v0.19.0 && git push origin v0.19.0`) triggers `.github/workflows/release.yml`, which builds both Windows and macOS Velopack packages and publishes them to GitHub Releases. Every installed copy of Whisker picks up the update wirelessly.
+
 ## Self-host with Docker
 
 The Docker image builds both the React UI and the FastAPI engine so you can access Whisker from any browser or phone on your network (for example over Tailscale or behind Cloudflare Access).
@@ -172,7 +213,7 @@ On Windows desktop, all local data lives under `%APPDATA%\whisker\` (on Linux/ma
 - `audio/`: Cached audio files for inline playback
 - `visuals/`: Extracted screenshots for visual transcripts
 - `settings.json`: Selected Whisper model, compute device, and UI preferences
-- `credentials.json`: DPAPI-encrypted Gemini API key (Windows only; you can also set `GEMINI_API_KEY` in the environment)
+- `credentials.json`: DPAPI-encrypted Gemini API key on Windows; macOS stores the key in macOS Keychain (`GEMINI_API_KEY` env var also works everywhere)
 
 Key environment variables (see `.env.example` for the full list):
 

@@ -12,20 +12,32 @@ namespace Whisker.Desktop;
 public partial class MainWindow : Window
 {
     private readonly EngineProcess _engine = new();
-    private readonly UpdateService _updates = new();
+    private readonly UpdateService _updates;
+    private NativeWebView? _webView;
 
     public MainWindow()
     {
         InitializeComponent();
+
+        // On macOS, use the native title bar (native traffic lights, drag, zoom,
+        // and fullscreen). On Windows, keep the borderless extended title bar
+        // driven by the React TitleBar bridge.
+        if (OperatingSystem.IsMacOS())
+        {
+            ExtendClientAreaToDecorationsHint = false;
+            Title = "Whisker";
+        }
+
+        _updates = new UpdateService(() => _engine.Dispose());
+        _updates.StateChanged += PushUpdateStateToWebView;
+
         Closed += OnClosed;
         Opened += async (_, _) => await StartupAsync();
 
-        // Pin focus to the FocusSink on every Activated event. This is the
-        // workaround for the Avalonia.Controls.WebView 12.0.0 crash where
-        // window activation routes focus into the NativeWebView while its
-        // CoreWebView2Controller is in a transitional state — MoveFocus
-        // throws E_INVALIDARG and the app dies. Activated fires on initial
-        // show + every minimize-restore + every window-state change.
+        // Pin focus to the FocusSink on every Activated event. This avoids the
+        // Avalonia.Controls.WebView 12.0.0 crash on Windows where activation
+        // routes focus into WebView2 while CoreWebView2Controller is in a
+        // transitional state and MoveFocus throws E_INVALIDARG.
         Activated += (_, _) =>
         {
             var sink = this.FindControl<Panel>("FocusSink");
@@ -33,9 +45,7 @@ public partial class MainWindow : Window
         };
     }
 
-    // Drag-region for the loading overlay. Without this the entire window is
-    // unmoveable for the 20-40s engine cold-start because the React title bar
-    // (which normally drives BeginMoveDrag via the JS bridge) hasn't mounted.
+    // Drag-region for the loading overlay during engine cold start.
     private void LoadingOverlay_PointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
@@ -51,23 +61,23 @@ public partial class MainWindow : Window
         try
         {
             statusText.Text = "STARTING ENGINE";
-            await _engine.StartAsync(_ => { /* don't leak engine logs into UI */ });
+            await _engine.StartAsync(_ => { /* keep engine stdout out of UI */ });
 
             statusText.Text = "WARMING MODELS";
             await _engine.WaitForReadyAsync(TimeSpan.FromSeconds(60));
 
             statusText.Text = "ALMOST READY";
 
-            // Construct the WebView only NOW. Adding it earlier would create
-            // its WebView2 HWND, which paints a blank surface over the overlay
-            // for the entire engine cold-start. The HWND ignores Avalonia's
-            // Z-order on Windows, so the only reliable mitigation is to not
-            // realize it until the engine is serving.
+            // Construct the WebView only after the engine is serving. Adding it
+            // earlier on Windows realizes the WebView2 HWND over the loading
+            // overlay regardless of Avalonia Z-order.
             var webView = new NativeWebView
             {
                 Source = new Uri($"http://127.0.0.1:{_engine.Port}"),
             };
             webView.WebMessageReceived += OnWebMessageReceived;
+            webView.NavigationCompleted += (_, _) => PushUpdateStateToWebView(_updates.CurrentState);
+            _webView = webView;
             rootGrid.Children.Insert(0, webView);
             overlay.IsVisible = false;
         }
@@ -76,14 +86,28 @@ public partial class MainWindow : Window
             statusText.Text = $"ENGINE FAILED: {ex.Message}".ToUpperInvariant();
         }
 
-        _ = Task.Run(_updates.CheckInBackgroundAsync);
+        _updates.StartBackgroundChecks();
+    }
+
+    private void PushUpdateStateToWebView(UpdateState state)
+    {
+        var json = JsonSerializer.Serialize(state);
+        Dispatcher.UIThread.Post(() =>
+        {
+            try
+            {
+                _webView?.InvokeScript($"window.__whiskerUpdateState && window.__whiskerUpdateState({json});");
+            }
+            catch
+            {
+                // Ignore transient script dispatch errors during reload or shutdown.
+            }
+        });
     }
 
     /// <summary>
-    /// Bridge from the React title bar (running inside the WebView) to the
-    /// host Window. The React TitleBar calls
-    /// <c>invokeCSharpAction(JSON.stringify({ kind: "window", action: "..." }))</c>
-    /// for drag, minimize, toggle-maximize, and close.
+    /// Bridge from the React UI (running inside NativeWebView) to the host
+    /// Window and Velopack updater.
     /// </summary>
     private void OnWebMessageReceived(object? sender, Avalonia.Controls.WebMessageReceivedEventArgs e)
     {
@@ -94,24 +118,49 @@ public partial class MainWindow : Window
             {
                 using var doc = JsonDocument.Parse(e.Body);
                 var root = doc.RootElement;
-                if (!root.TryGetProperty("kind", out var kindEl) || kindEl.GetString() != "window") return;
+                if (!root.TryGetProperty("kind", out var kindEl)) return;
                 if (!root.TryGetProperty("action", out var actEl)) return;
-                switch (actEl.GetString())
+
+                var kind = kindEl.GetString();
+                var action = actEl.GetString();
+
+                if (kind == "window")
                 {
-                    case "drag":
-                        StartNativeDrag();
-                        break;
-                    case "minimize":
-                        WindowState = WindowState.Minimized;
-                        break;
-                    case "toggle-maximize":
-                        WindowState = WindowState == WindowState.Maximized
-                            ? WindowState.Normal
-                            : WindowState.Maximized;
-                        break;
-                    case "close":
-                        Close();
-                        break;
+                    switch (action)
+                    {
+                        case "drag":
+                            StartNativeDrag();
+                            break;
+                        case "minimize":
+                            WindowState = WindowState.Minimized;
+                            break;
+                        case "toggle-maximize":
+                            WindowState = WindowState == WindowState.Maximized
+                                ? WindowState.Normal
+                                : WindowState.Maximized;
+                            break;
+                        case "close":
+                            Close();
+                            break;
+                    }
+                }
+                else if (kind == "updater")
+                {
+                    switch (action)
+                    {
+                        case "get-state":
+                            PushUpdateStateToWebView(_updates.CurrentState);
+                            break;
+                        case "check":
+                            _ = Task.Run(() => _updates.CheckNowAsync(manual: true));
+                            break;
+                        case "install":
+                            _ = Task.Run(() => _updates.RequestInstall());
+                            break;
+                        case "dismiss-error":
+                            _updates.DismissError();
+                            break;
+                    }
                 }
             }
             catch (JsonException)
@@ -126,9 +175,6 @@ public partial class MainWindow : Window
     /// Releases the WebView's pending mouse capture, then posts
     /// WM_NCLBUTTONDOWN with HTCAPTION and the current cursor position so
     /// Windows starts a system-level move-drag from where the user clicked.
-    /// Without ReleaseCapture, the WebView2 HWND keeps eating mouse events and
-    /// the drag never starts; without the cursor coords in lParam, the drag
-    /// jumps to (0,0) on first move.
     /// </summary>
     private void StartNativeDrag()
     {
@@ -149,6 +195,8 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        _updates.StateChanged -= PushUpdateStateToWebView;
+        _updates.Dispose();
         _engine.Dispose();
     }
 

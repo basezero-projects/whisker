@@ -7,12 +7,11 @@ pydantic>=2.13.0
 mcp>=1.27.0,<2
 # "Ask Claude" uses the Claude Code CLI (claude -p), so no Anthropic SDK dep is needed.
 
-# CUDA runtime DLLs (ctranslate2 4.x does not bundle them). Windows pulls
-# cublas64_12.dll and cudnn*.dll via these PyPI packages; transcribe.py adds
-# them to the DLL search path.
-nvidia-cublas-cu12
-nvidia-cudnn-cu12
-nvidia-cuda-nvrtc-cu12
+# CUDA runtime DLLs (ctranslate2 4.x does not bundle them). Skipped on macOS
+# where NVIDIA CUDA is unavailable and faster-whisper runs on Apple Silicon CPU.
+nvidia-cublas-cu12; sys_platform != "darwin"
+nvidia-cudnn-cu12; sys_platform != "darwin"
+nvidia-cuda-nvrtc-cu12; sys_platform != "darwin"
 
 sqlalchemy>=2.0.36
 alembic>=1.14.0

@@ -2,6 +2,7 @@
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -10,8 +11,16 @@ import pytest
 # backend.config reads APPDATA at import, creates the folders under it and may
 # rename a legacy folder, so the throwaway data dir must be in place before any
 # backend module is imported. Without it a test that touches Studio files or
-# the default database would run against the real %APPDATA%\whisker.
-REAL_APPDATA = os.environ.get("APPDATA")
+# the default database would run against the real user data folder.
+def _detect_real_appdata() -> str:
+    if os.environ.get("APPDATA"):
+        return os.environ["APPDATA"]
+    if sys.platform == "darwin":
+        return str(Path.home() / "Library" / "Application Support")
+    return str(Path.home() / ".local" / "share")
+
+
+REAL_APPDATA = _detect_real_appdata()
 _RUN_ROOT = Path(tempfile.mkdtemp(prefix="whisker-tests-"))
 atexit.register(shutil.rmtree, _RUN_ROOT, ignore_errors=True)
 _RUN_APPDATA = str(_RUN_ROOT / "appdata")

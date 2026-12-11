@@ -4,7 +4,7 @@ uvicorn[standard]>=0.32.0
 yt-dlp[default]>=2026.8.19
 faster-whisper==1.2.1
 pydantic>=2.13.0
-mcp>=1.27.0
+mcp>=1.27.0,<2
 # "Ask Claude" uses the Claude Code CLI (claude -p), so no Anthropic SDK dep is needed.
 
 # CUDA runtime DLLs (ctranslate2 4.x does not bundle them). Windows pulls

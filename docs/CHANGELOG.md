@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.18.3] - 2026-12-11
+
+### Fixed
+- **Pinned `mcp>=1.27.0,<2` in `backend/requirements.txt`**: Fresh Python installs were pulling `mcp` 2.x, which removed `mcp.server.fastmcp` and broke `backend/mcp_server.py`. Pinning `<2` keeps fresh installs and GitHub Actions CI on the compatible `mcp` 1.x SDK.
+
 ## [0.18.2] - 2026-12-11
 
 ### Changed

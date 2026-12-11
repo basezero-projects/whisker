@@ -53,7 +53,6 @@ Grab the latest prebuilt desktop installer from [GitHub Releases](https://github
 | **Library and playback** | SQLite + FTS5 full-text search across titles and transcript bodies, custom tags, auto-tag rules, queue management, and inline audio playback synced to timestamps. |
 | **Visual transcripts** | Optional visual mode extracts matched keyframe screenshots at visual cues in videos and exports portable Markdown alongside JPEGs. |
 | **Whisker Studio (BYOK Gemini)** | Open a local audio/video file (up to 2 GB) or a YouTube link and ask Gemini questions about it using your own Gemini API key, with saved sessions and timestamped notes. |
-| **Ask Claude** | One-shot Q&A over any transcript right from the toolbar. Shells out to the local `claude` CLI (`claude -p`), using your existing Claude login with no API key required. |
 | **Claude Code MCP server** | Read-only stdio MCP server (`backend/mcp_server.py`) so Claude Code or any MCP client can list, search, and read transcripts from the same SQLite database while the app is open. |
 
 ## Architecture
@@ -64,7 +63,7 @@ flowchart LR
     API["FastAPI Engine (Python 3.11+)<br/>React 18 + Vite UI"]
     W["faster-whisper (CUDA / CPU)<br/>+ yt-dlp + ffmpeg"]
     DB[("SQLite WAL + FTS5")]
-    AI["Ask Claude (claude CLI)<br/>Studio (BYOK Gemini)"]
+    AI["Studio (BYOK Gemini)"]
     MCP["MCP Server (stdio)<br/>Claude Code / MCP Clients"]
 
     UI <--> API
@@ -87,7 +86,7 @@ flowchart LR
 - **ffmpeg** on `PATH`
 - **.NET 10 SDK** (only needed for the Windows desktop shell)
 - **Optional**: NVIDIA GPU + recent driver for CUDA acceleration (falls back to CPU `int8` automatically)
-- **Optional**: `claude` CLI on `PATH` (for Ask Claude), Gemini API key (for Studio), and `vpk` global .NET tool (only for packaging Windows installers)
+- **Optional**: Gemini API key (for Studio), and `vpk` global .NET tool (only for packaging desktop installers)
 
 ## Run in development
 

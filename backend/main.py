@@ -22,7 +22,6 @@ from starlette.concurrency import run_in_threadpool
 
 from typing import Optional
 
-from backend import claude as claude_api
 from backend import cleanup, config, db, settings as settings_mod, transcribe, visual_export
 from backend import credentials, gemini_media, studio
 from backend import observability
@@ -379,11 +378,6 @@ class EditTextRequest(BaseModel):
 
 class EditTitleRequest(BaseModel):
     title: str
-
-
-class AskClaudeRequest(BaseModel):
-    instruction: Optional[str] = None
-    model: Optional[claude_api.Model] = None
 
 
 class CreateTagRequest(BaseModel):
@@ -868,34 +862,6 @@ def edit_title(tid: int, req: EditTitleRequest):
     return {"ok": True}
 
 
-@app.get("/api/claude/status")
-def claude_status():
-    """Is the 'Ask Claude' feature available? (SDK installed + API key set.)"""
-    return {
-        "configured": claude_api.is_configured(),
-        "default_model": claude_api.DEFAULT_MODEL,
-        "max_output_tokens": claude_api.MAX_OUTPUT_TOKENS,
-        "models": ["claude-sonnet-4-6", "claude-opus-4-7"],
-    }
-
-
-@app.post("/api/transcripts/{tid}/ask")
-def ask_claude(tid: int, req: AskClaudeRequest):
-    try:
-        return claude_api.ask_about_transcript(
-            transcript_id=tid,
-            instruction=req.instruction,
-            model=req.model,
-        )
-    except claude_api.ClaudeError as e:
-        raise HTTPException(e.status_code, str(e))
-
-
-@app.get("/api/claude/usage")
-def claude_usage():
-    return db.get_claude_usage_summary()
-
-
 @app.get("/api/tags")
 def list_tags():
     return db.list_tags()
@@ -1014,7 +980,7 @@ def about_info():
     """Public version and project links. Used as the desktop readiness probe
     and for checking a self-hosted engine (no auth required)."""
     payload: dict = {
-        "version": "0.20.0",
+        "version": "0.20.1",
         "links": {
             "github": "https://github.com/basezero-projects/whisker",
             "docs": "https://github.com/basezero-projects/whisker#readme",

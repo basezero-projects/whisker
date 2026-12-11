@@ -154,7 +154,7 @@ jobs:
           pwsh -NoProfile -File desktop/build-release.ps1 `
             -Version "${{ needs.prepare.outputs.version }}" `
             -Channel win `
-            -Delta normal
+            -Delta BestSize
 
       - name: Upload Windows Velopack artifacts to draft release
         shell: pwsh

@@ -8,7 +8,7 @@
 # Usage:
 #   pwsh ./build-release.ps1                  # uses Whisker.Desktop.csproj <Version>
 #   pwsh ./build-release.ps1 -Version 0.19.3  # explicit override
-#   pwsh ./build-release.ps1 -Delta none      # disable delta generation
+#   pwsh ./build-release.ps1 -Delta None      # disable delta generation
 #
 # Prereqs:
 #   - dotnet tool install --global vpk --version 0.0.1298
@@ -30,8 +30,8 @@ param(
     [switch]$SkipEngine,
     # With PyInstaller --onedir, individual files stay small so Velopack's zstd
     # delta differ works cleanly across engine rebuilds.
-    [ValidateSet("none", "normal", "best")]
-    [string]$Delta = "normal"
+    [ValidateSet("None", "BestSpeed", "BestSize")]
+    [string]$Delta = "BestSize"
 )
 
 $ErrorActionPreference = "Stop"

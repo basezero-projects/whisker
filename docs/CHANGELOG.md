@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.20.1] - 2026-12-11
+
+### Removed
+- **Removed Ask Claude feature and token badge**: Deleted `backend/claude.py`, `/api/claude/status`, `/api/transcripts/{tid}/ask`, `/api/claude/usage`, `db.log_claude_request`, `db.get_claude_usage_summary`, `AskClaudePanel.tsx`, `TokenUsageBadge.tsx`, `frontend/src/lib/claude.ts`, and the Ask Claude button from `DetailToolbar.tsx` and `README.md`. The Claude Code MCP server (`backend/mcp_server.py`) remains intact.
+
+### Fixed
+- **Velopack delta mode enum in release scripts**: Changed `--delta normal` to `--delta BestSize` in `desktop/build-release.ps1`, `desktop/build-release-macos.sh`, and `.github/workflows/release.yml` to match `vpk 0.0.1298`'s `DeltaMode` enum (`BestSize`, `BestSpeed`, `None`).
+
 ## [0.20.0] - 2026-12-11
 
 ### Removed

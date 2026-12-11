@@ -1,6 +1,5 @@
 import { AudioLines, Download, LoaderCircle, PanelLeft, Minus, Square, X, HelpCircle, Settings } from "lucide-react";
 import { QueueBadge } from "./QueueBadge";
-import { TokenUsageBadge } from "./TokenUsageBadge";
 import type { UpdaterHandle } from "@/hooks/useUpdater";
 import { getDesktopHost, postDesktopMessage } from "@/lib/desktopHost";
 import { isMac, modKey } from "@/lib/platform";
@@ -137,7 +136,6 @@ export function TitleBar({
             <AudioLines className="h-3.5 w-3.5" />
             Studio
           </button>
-          <TokenUsageBadge />
         </div>
         <div className="flex items-center">
           <button

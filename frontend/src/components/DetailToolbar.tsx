@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Check, ChevronDown, Copy, Download, Edit2, Images, LoaderCircle, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { AudioLines, Check, ChevronDown, Copy, Download, Edit2, Images, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { modKey, shiftKey } from "@/lib/platform";
 import { cn } from "@/lib/utils";
@@ -15,14 +15,12 @@ interface Props {
   onRetranscribe: () => void;
   onGenerateVisuals: () => void;
   onExportVisuals: () => void;
-  onAskClaude: () => void;
   onAskMedia: () => void;
   onDelete: () => void;
   visualStatus: VisualTranscriptStatus;
   visualImageCount: number;
   visualLoading?: boolean;
   visualExporting?: boolean;
-  askClaudeActive?: boolean;
   askMediaActive?: boolean;
   className?: string;
 }
@@ -42,14 +40,12 @@ export function DetailToolbar({
   onRetranscribe,
   onGenerateVisuals,
   onExportVisuals,
-  onAskClaude,
   onAskMedia,
   onDelete,
   visualStatus,
   visualImageCount,
   visualLoading,
   visualExporting,
-  askClaudeActive,
   askMediaActive,
   className,
 }: Props) {
@@ -239,17 +235,6 @@ export function DetailToolbar({
       >
         <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
         Re-transcribe
-      </Button>
-      <Button
-        variant="outline"
-        onClick={onAskClaude}
-        className={cn(
-          "bg-bg-elevated-2 border-border-hairline text-fg h-8 px-3",
-          askClaudeActive && "border-border-strong text-fg-brightest"
-        )}
-      >
-        <Sparkles className="w-3.5 h-3.5 mr-1.5" />
-        Ask Claude
       </Button>
       <Button
         variant="outline"

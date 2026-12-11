@@ -7,7 +7,7 @@ def test_about_returns_links(monkeypatch, tmp_db):
     res = TestClient(main.app).get("/api/about")
     assert res.status_code == 200
     j = res.json()
-    assert j["version"] == "0.20.0"
+    assert j["version"] == "0.20.1"
     assert "nonce" not in j
     assert "github.com/basezero-projects/whisker" in j["links"]["github"]
 

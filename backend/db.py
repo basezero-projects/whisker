@@ -1,10 +1,9 @@
 """SQLite persistence for transcripts, SQLAlchemy-backed with dict return values.
 
 Every function returns dicts (not ORM instances) so callers in
-main.py / transcribe.py / mcp_server.py / claude.py stay decoupled from sessions.
+main.py / transcribe.py / mcp_server.py stay decoupled from sessions.
 """
 import json
-from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select, text, func, delete, update, desc
@@ -18,7 +17,6 @@ from backend.models import (
     Tag,
     TranscriptTag,
     TagRule,
-    ClaudeRequest,
     Segment,
 )
 
@@ -537,60 +535,3 @@ def apply_rules_to_all() -> dict:
         "transcripts_tagged": affected,
         "tag_assignments_added": total_added,
     }
-
-
-# ---- Claude request log ------------------------------------------------------
-
-
-def log_claude_request(
-    transcript_id: int,
-    model: str,
-    instruction: str,
-    response_text: str,
-    input_tokens: int,
-    output_tokens: int,
-    cache_creation_input_tokens: int,
-    cache_read_input_tokens: int,
-) -> int:
-    with SessionLocal() as s:
-        row = ClaudeRequest(
-            transcript_id=transcript_id,
-            model=model,
-            instruction=instruction,
-            response_text=response_text,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cache_creation_input_tokens=cache_creation_input_tokens,
-            cache_read_input_tokens=cache_read_input_tokens,
-            org_id=_local_org_id(s),
-        )
-        s.add(row)
-        s.commit()
-        return row.id
-
-
-def get_claude_usage_summary() -> dict:
-    def _agg(s, since: Optional[datetime] = None) -> dict:
-        stmt = select(
-            func.count(ClaudeRequest.id).label("n"),
-            func.coalesce(func.sum(ClaudeRequest.input_tokens), 0).label("input_tokens"),
-            func.coalesce(func.sum(ClaudeRequest.output_tokens), 0).label("output_tokens"),
-            func.coalesce(func.sum(ClaudeRequest.cache_creation_input_tokens), 0).label("cache_creation_input_tokens"),
-            func.coalesce(func.sum(ClaudeRequest.cache_read_input_tokens), 0).label("cache_read_input_tokens"),
-        )
-        if since is not None:
-            stmt = stmt.where(ClaudeRequest.created_at >= since)
-        row = s.execute(stmt).mappings().one()
-        return {k: int(v or 0) for k, v in row.items()}
-
-    # SQLite CURRENT_TIMESTAMP stores naive UTC strings; use naive UTC datetimes
-    # so SQLAlchemy compares cleanly without timezone suffix drift.
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
-    today_start = datetime(now.year, now.month, now.day)
-    threshold_30d = now - timedelta(days=30)
-    with SessionLocal() as s:
-        return {
-            "today": _agg(s, today_start),
-            "last_30_days": _agg(s, threshold_30d),
-            "all_time": _agg(s),
-        }

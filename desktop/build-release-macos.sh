@@ -105,7 +105,7 @@ vpk pack \
   --mainExe Whisker \
   --outputDir "$RELEASE_DIR" \
   --channel "$CHANNEL" \
-  --delta normal \
+  --delta BestSize \
   --plist "$SCRIPT_DIR/Info.plist" \
   ${ICON_ARGS[@]+"${ICON_ARGS[@]}"}
 

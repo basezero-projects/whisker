@@ -6,13 +6,11 @@ import { DetailToolbar, type CopyVariant } from "./DetailToolbar";
 import { TranscriptView } from "./TranscriptView";
 import { EditView } from "./EditView";
 import { PhaseIndicator } from "./PhaseIndicator";
-import { AskClaudePanel } from "./AskClaudePanel";
 import { MediaAskPanel } from "./MediaAskPanel";
 import { TagPicker } from "./TagPicker";
 import { AudioPlayer } from "./AudioPlayer";
 import { EditableTitle } from "./EditableTitle";
 import { api } from "@/lib/api";
-import { claudeApi, type ClaudeStatus } from "@/lib/claude";
 import { fmtTime, toMarkdown, toSrt, toTimestampedText, toVtt } from "@/lib/format";
 import { useKeyboardShortcut } from "@/hooks/useKeyboard";
 import type { Transcript, VisualTranscriptExport, VisualTranscriptResult } from "@/lib/types";
@@ -53,9 +51,7 @@ export function Detail({
   onDelete,
 }: Props) {
   const [editing, setEditing] = useState(false);
-  const [askOpen, setAskOpen] = useState(false);
   const [mediaAskOpen, setMediaAskOpen] = useState(false);
-  const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const activeTranscriptIdRef = useRef<number | null>(row?.id ?? null);
@@ -74,12 +70,7 @@ export function Detail({
   const scopedVisualRequestError = visualRequestErrorTranscriptId === row?.id ? visualRequestError : null;
 
   useEffect(() => {
-    claudeApi.status().then(setClaudeStatus).catch(() => setClaudeStatus(null));
-  }, []);
-
-  useEffect(() => {
     setEditing(false);
-    setAskOpen(false);
     setMediaAskOpen(false);
     setCurrentTime(0);
     setVisual(null);
@@ -633,8 +624,6 @@ export function Detail({
           visualImageCount={scopedVisual?.images.length ?? 0}
           visualLoading={visualLoading}
           visualExporting={visualExporting}
-          onAskClaude={() => setAskOpen((v) => !v)}
-          askClaudeActive={askOpen}
           onAskMedia={() => setMediaAskOpen((value) => !value)}
           askMediaActive={mediaAskOpen}
           onDelete={() => onDelete(row.id)}
@@ -696,16 +685,6 @@ export function Detail({
               </Button>
             </div>
           </div>
-        )}
-        {!editing && askOpen && (
-          <AskClaudePanel
-            transcriptId={row.id}
-            status={claudeStatus}
-            onClose={() => setAskOpen(false)}
-            onUsageChanged={() =>
-              window.dispatchEvent(new CustomEvent("whisker:claude-usage-changed"))
-            }
-          />
         )}
         {!editing && mediaAskOpen && (
           <MediaAskPanel

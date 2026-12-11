@@ -3,9 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import importlib
-import json
 import os
-import subprocess
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -15,45 +13,6 @@ def _reload_main():
     from backend import main
     importlib.reload(main)
     return main
-
-
-def test_ask_claude_rejects_injected_model_and_disables_shell_and_tools(tmp_db, monkeypatch):
-    main = _reload_main()
-    from backend import claude as claude_api, db
-
-    tid = db.create_transcript("https://www.youtube.com/watch?v=abc123", title="Demo")
-    db.set_transcript_text(tid, "Hello world transcript.", [{"start": 0.0, "end": 1.0, "text": "Hello"}], 1.0)
-
-    client = TestClient(main.app)
-
-    # Injection attempt in model field rejected by Pydantic validation (422).
-    bad = client.post(f"/api/transcripts/{tid}/ask", json={"model": "claude-sonnet-4-6&calc.exe"})
-    assert bad.status_code == 422
-
-    captured = {}
-
-    def fake_run(args, **kwargs):
-        captured["args"] = args
-        captured["kwargs"] = kwargs
-        payload = {
-            "type": "result",
-            "is_error": False,
-            "result": "Summary text",
-            "usage": {"input_tokens": 10, "output_tokens": 5},
-        }
-        return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
-
-    monkeypatch.setattr(claude_api, "_resolve_cli", lambda: "/usr/local/bin/claude")
-    monkeypatch.setattr(claude_api.subprocess, "run", fake_run)
-
-    ok = client.post(f"/api/transcripts/{tid}/ask", json={"model": "claude-sonnet-4-6"})
-    assert ok.status_code == 200
-    assert captured["kwargs"]["shell"] is False
-    assert "--dangerously-skip-permissions" not in captured["args"]
-    assert "--tools" in captured["args"]
-    idx = captured["args"].index("--tools")
-    assert captured["args"][idx + 1] == ""
-    assert "--no-session-persistence" in captured["args"]
 
 
 def test_api_routes_reject_dns_rebinding_userinfo_host_and_cross_site(tmp_db, monkeypatch):

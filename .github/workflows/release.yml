@@ -10,6 +10,15 @@ on:
         description: "Release version (defaults to Version in desktop/Whisker.Desktop.csproj)"
         required: false
         type: string
+      platforms:
+        description: "Platforms to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
 
 permissions:
   contents: write
@@ -57,6 +66,7 @@ jobs:
 
   build-windows:
     needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -116,6 +126,7 @@ jobs:
 
   build-macos:
     needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.platforms == 'all' || inputs.platforms == 'macos'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,11 +176,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mapfile -t FILES < <(find desktop/Releases -maxdepth 1 -type f)
+          FILES=()
+          while IFS= read -r -d '' f; do
+            FILES+=("$f")
+          done < <(find desktop/Releases -maxdepth 1 -type f -print0)
           gh release upload "${{ needs.prepare.outputs.tag }}" "${FILES[@]}" --clobber
 
   publish:
     needs: [prepare, build-windows, build-macos]
+    if: always() && needs.prepare.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     steps:
       - name: Publish GitHub Release

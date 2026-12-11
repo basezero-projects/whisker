@@ -52,6 +52,22 @@ def test_serve_command_wires_uvicorn(monkeypatch):
     assert migrate_calls["n"] == 1
 
 
+def test_serve_starts_watch_stdin_before_migrations(monkeypatch):
+    """--watch-stdin should start the stdin EOF watchdog before running migrations."""
+    import backend.cli as cli_mod
+    from backend import database
+
+    order: list[str] = []
+
+    monkeypatch.setattr(cli_mod, "_start_stdin_eof_watchdog", lambda: order.append("stdin_watchdog"))
+    monkeypatch.setattr(database, "run_migrations", lambda: order.append("migrations"))
+    monkeypatch.setattr(cli_mod.uvicorn, "run", lambda *a, **kw: order.append("uvicorn"))
+
+    res = runner.invoke(app, ["serve", "--watch-stdin"])
+    assert res.exit_code == 0, res.stdout
+    assert order == ["stdin_watchdog", "migrations", "uvicorn"]
+
+
 def test_worker_command_starts_loop(monkeypatch):
     """worker subcommand should register the transcribe handlers and enter the
     worker loop. We patch the loop to return immediately so the test finishes."""

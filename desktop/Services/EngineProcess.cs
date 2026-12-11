@@ -1,53 +1,107 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace Whisker.Desktop.Services;
 
 /// <summary>
-/// Spawns the Python whisker-engine.exe sidecar and ties its lifetime to this
-/// process via a Win32 Job Object so it cannot outlive the desktop shell.
-/// Engine binary is placed under desktop/Resources/engine/ alongside the .NET
-/// output and packaged by Velopack.
+/// Spawns the Python whisker-engine sidecar on an ephemeral loopback port and
+/// ties its lifetime to this process via stdin EOF watching, parent PID
+/// watching, and a Win32 Job Object on Windows.
 /// </summary>
 public sealed class EngineProcess : IDisposable
 {
+    private const int RecentLineLimit = 50;
+    private const long MaxLogBytes = 5 * 1024 * 1024;
+
     private Process? _process;
     private IntPtr _jobHandle = IntPtr.Zero;
+    private bool _disposed;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
     private readonly object _lock = new();
+    private readonly object _logLock = new();
+    private readonly Queue<string> _recentLines = new(RecentLineLimit);
+    private string? _lastStderrLine;
+    private StreamWriter? _logWriter;
 
-    public int Port { get; } = 8765;
+    public int Port { get; private set; }
     public string Host { get; } = "127.0.0.1";
+    public string InstanceNonce { get; private set; }
+
+    public EngineProcess()
+    {
+        Port = PickFreePort();
+        InstanceNonce = GenerateNonce();
+    }
 
     public Task StartAsync(Action<string>? onLogLine = null)
     {
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_process is { HasExited: false }) return Task.CompletedTask;
 
-            var enginePath = ResolveEnginePath()
+            // Clean up any exited process before starting fresh (e.g., on Retry).
+            if (_process is not null)
+            {
+                _process.Dispose();
+                _process = null;
+                Port = PickFreePort();
+                InstanceNonce = GenerateNonce();
+            }
+
+            if (_jobHandle != IntPtr.Zero)
+            {
+                CloseHandle(_jobHandle);
+                _jobHandle = IntPtr.Zero;
+            }
+
+            var exeName = OperatingSystem.IsWindows() ? "whisker-engine.exe" : "whisker-engine";
+            var enginePath = ResolveEnginePath(exeName)
                 ?? throw new FileNotFoundException(
-                    "whisker-engine.exe not found. Expected next to the desktop binary or under Resources/engine/.");
+                    $"{exeName} not found. Expected under Resources/engine/ or next to the desktop binary.");
+
+            ResetLogBuffer();
+            OpenRollingLogWriter();
+            RecordLogLine("sys", $"Starting {enginePath} on {Host}:{Port}");
 
             var psi = new ProcessStartInfo
             {
                 FileName = enginePath,
-                Arguments = $"serve --host {Host} --port {Port} --parent-pid {Environment.ProcessId}",
+                Arguments = $"serve --host {Host} --port {Port} --parent-pid {Environment.ProcessId} --watch-stdin",
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(enginePath)!,
             };
+            psi.Environment["WHISKER_INSTANCE_NONCE"] = InstanceNonce;
+            psi.Environment["WHISKER_VERSION"] = ResolveAppVersion();
 
             var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            p.OutputDataReceived += (_, e) => { if (e.Data is not null) onLogLine?.Invoke(e.Data); };
-            p.ErrorDataReceived += (_, e) => { if (e.Data is not null) onLogLine?.Invoke(e.Data); };
+            p.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                RecordLogLine("out", e.Data);
+                onLogLine?.Invoke(e.Data);
+            };
+            p.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                RecordLogLine("err", e.Data);
+                onLogLine?.Invoke(e.Data);
+            };
 
             p.Start();
             p.BeginOutputReadLine();
@@ -61,48 +115,207 @@ public sealed class EngineProcess : IDisposable
         return Task.CompletedTask;
     }
 
-    public async Task WaitForReadyAsync(TimeSpan timeout)
+    public async Task WaitForReadyAsync(TimeSpan timeout, CancellationToken ct = default)
     {
-        // /api/about is the public, no-HMAC readiness probe — returns 200 with the
-        // engine version once FastAPI has mounted routes + StaticFiles. Other
-        // candidates were wrong: /api/health doesn't exist, /api/internal/health
-        // requires HMAC and 500s on plain GET. Verify with curl before changing.
+        // /api/about is the public, no-HMAC readiness probe. It returns 200
+        // with our WHISKER_INSTANCE_NONCE once FastAPI has mounted routes and
+        // StaticFiles, proving we are talking to our own freshly spawned engine.
         var deadline = DateTime.UtcNow + timeout;
-        var url = $"http://{Host}:{Port}/api/about";
+        var port = Port;
+        var expectedNonce = InstanceNonce;
+        var url = $"http://{Host}:{port}/api/about";
+
         while (DateTime.UtcNow < deadline)
         {
-            if (_process is null || _process.HasExited)
-                throw new InvalidOperationException("Engine process exited before becoming ready.");
+            ct.ThrowIfCancellationRequested();
+
+            Process? proc;
+            lock (_lock) proc = _process;
+
+            if (proc is null || proc.HasExited)
+            {
+                // Give async stderr readers a brief moment to flush the final line.
+                await Task.Delay(50, ct);
+                var exitInfo = proc is not null ? $"exit code {proc.ExitCode}" : "not started";
+                var detail = GetLastErrorDetail();
+                var suffix = string.IsNullOrEmpty(detail) ? "" : $": {detail}";
+                throw new InvalidOperationException(
+                    $"Engine process exited before becoming ready ({exitInfo}){suffix}");
+            }
+
             try
             {
-                using var resp = await _http.GetAsync(url);
-                if (resp.IsSuccessStatusCode) return;
+                using var resp = await _http.GetAsync(url, ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var body = await resp.Content.ReadAsStringAsync(ct);
+                    if (MatchesInstanceNonce(body, expectedNonce))
+                        return;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (HttpRequestException) { }
             catch (TaskCanceledException) { }
-            await Task.Delay(250);
+            catch (JsonException) { }
+
+            await Task.Delay(250, ct);
         }
-        throw new TimeoutException($"Engine did not respond on {url} within {timeout.TotalSeconds:F0}s.");
+
+        var lastDetail = GetLastErrorDetail();
+        var detailSuffix = string.IsNullOrEmpty(lastDetail) ? "" : $" (last stderr: {lastDetail})";
+        throw new TimeoutException(
+            $"Engine did not respond on {url} within {timeout.TotalSeconds:F0}s{detailSuffix}.");
     }
 
-    private static string? ResolveEnginePath()
+    private static bool MatchesInstanceNonce(string jsonBody, string expectedNonce)
     {
-        var exeName = OperatingSystem.IsWindows() ? "whisker-engine.exe" : "whisker-engine";
-        var baseDir = AppContext.BaseDirectory;
-        string[] candidates =
+        using var doc = JsonDocument.Parse(jsonBody);
+        return doc.RootElement.TryGetProperty("nonce", out var nonceEl)
+            && nonceEl.ValueKind == JsonValueKind.String
+            && string.Equals(nonceEl.GetString(), expectedNonce, StringComparison.Ordinal);
+    }
+
+    private static int PickFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static string GenerateNonce()
+        => Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+
+    private static string ResolveAppVersion()
+    {
+        var attr = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(attr))
+            return attr.Split('+')[0];
+        return Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
+    }
+
+    private static string ResolveEngineLogPath()
+    {
+        if (OperatingSystem.IsWindows())
         {
-            // Packaged install: Velopack drops the engine alongside the desktop binary.
-            Path.Combine(baseDir, exeName),
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(appData, "whisker", "engine.log");
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (OperatingSystem.IsMacOS())
+            return Path.Combine(home, "Library", "Application Support", "whisker", "engine.log");
+        return Path.Combine(home, ".local", "share", "whisker", "engine.log");
+    }
+
+    private void ResetLogBuffer()
+    {
+        lock (_logLock)
+        {
+            _recentLines.Clear();
+            _lastStderrLine = null;
+        }
+    }
+
+    private void OpenRollingLogWriter()
+    {
+        lock (_logLock)
+        {
+            try
+            {
+                _logWriter?.Dispose();
+                _logWriter = null;
+
+                var logPath = ResolveEngineLogPath();
+                var dir = Path.GetDirectoryName(logPath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                var info = new FileInfo(logPath);
+                if (info.Exists && info.Length >= MaxLogBytes)
+                {
+                    var backupPath = logPath + ".1";
+                    File.Move(logPath, backupPath, overwrite: true);
+                }
+
+                _logWriter = new StreamWriter(
+                    new FileStream(logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+                {
+                    AutoFlush = true,
+                };
+            }
+            catch
+            {
+                _logWriter = null;
+            }
+        }
+    }
+
+    private void RecordLogLine(string stream, string line)
+    {
+        lock (_logLock)
+        {
+            var formatted = $"[{stream}] {line}";
+            if (_recentLines.Count >= RecentLineLimit)
+                _recentLines.Dequeue();
+            _recentLines.Enqueue(formatted);
+
+            if (stream == "err" && !string.IsNullOrWhiteSpace(line))
+                _lastStderrLine = line.Trim();
+
+            try
+            {
+                _logWriter?.WriteLine($"{DateTime.UtcNow:O} {formatted}");
+            }
+            catch
+            {
+                // Logging must never crash the desktop shell.
+            }
+        }
+    }
+
+    private string? GetLastErrorDetail()
+    {
+        lock (_logLock)
+        {
+            if (!string.IsNullOrWhiteSpace(_lastStderrLine))
+                return _lastStderrLine;
+
+            string? last = null;
+            foreach (var line in _recentLines)
+                last = line;
+            return last;
+        }
+    }
+
+    private static string? ResolveEnginePath(string exeName)
+    {
+        var baseDir = AppContext.BaseDirectory;
+        string[] packagedCandidates =
+        {
+            // Packaged install: Velopack bundles the --onedir engine under Resources/engine/.
             Path.Combine(baseDir, "Resources", "engine", exeName),
+            Path.Combine(baseDir, exeName),
             Path.Combine(baseDir, "engine", exeName),
-            // Dev fallback: PyInstaller onefile output from build/whisker-engine.spec
-            // resolves from desktop/bin/<Config>/<TFM>/ up four levels to the repo root.
-            Path.Combine(baseDir, "..", "..", "..", "..", "build", "_pyinstaller-dist", exeName),
         };
-        foreach (var path in candidates)
+        foreach (var path in packagedCandidates)
         {
             var full = Path.GetFullPath(path);
             if (File.Exists(full)) return full;
+        }
+
+        // Dev fallback: walk up to 6 parent directories looking for PyInstaller
+        // --onedir output first, then legacy --onefile output.
+        var dir = new DirectoryInfo(baseDir);
+        for (var i = 0; i < 6 && dir is not null; i++, dir = dir.Parent)
+        {
+            var onedir = Path.Combine(dir.FullName, "build", "_pyinstaller-dist", "whisker-engine", exeName);
+            if (File.Exists(onedir)) return onedir;
+
+            var onefile = Path.Combine(dir.FullName, "build", "_pyinstaller-dist", exeName);
+            if (File.Exists(onefile)) return onefile;
         }
         return null;
     }
@@ -185,22 +398,43 @@ public sealed class EngineProcess : IDisposable
 
     public void Dispose()
     {
-        try
+        lock (_lock)
         {
-            if (_process is { HasExited: false })
+            if (_disposed) return;
+            _disposed = true;
+
+            try
             {
-                try { _process.Kill(entireProcessTree: true); } catch { }
+                if (_process is not null)
+                {
+                    if (!_process.HasExited)
+                    {
+                        // Closing stdin triggers the engine's instant EOF watchdog.
+                        try { _process.StandardInput.Close(); } catch { }
+                        if (!_process.WaitForExit(3000))
+                        {
+                            try { _process.Kill(entireProcessTree: true); } catch { }
+                            try { _process.WaitForExit(2000); } catch { }
+                        }
+                    }
+                    _process.Dispose();
+                    _process = null;
+                }
             }
-            _process?.Dispose();
-        }
-        finally
-        {
-            if (_jobHandle != IntPtr.Zero)
+            finally
             {
-                CloseHandle(_jobHandle);
-                _jobHandle = IntPtr.Zero;
+                if (_jobHandle != IntPtr.Zero)
+                {
+                    CloseHandle(_jobHandle);
+                    _jobHandle = IntPtr.Zero;
+                }
+                lock (_logLock)
+                {
+                    try { _logWriter?.Dispose(); } catch { }
+                    _logWriter = null;
+                }
+                _http.Dispose();
             }
-            _http.Dispose();
         }
     }
 }

@@ -7,7 +7,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 
@@ -34,7 +34,7 @@ def _register_cuda_dll_dirs() -> None:
     seen: set[Path] = set()
     dll_dirs: list[Path] = []
     for root in roots:
-        for pkg in ("cublas", "cudnn", "cuda_nvrtc"):
+        for pkg in ("cublas", "cudnn"):
             for subdir in ("bin", "lib"):
                 dll_dir = root / pkg / subdir
                 if not dll_dir.exists() or dll_dir in seen:
@@ -63,33 +63,28 @@ def _register_cuda_dll_dirs() -> None:
 
 _register_cuda_dll_dirs()
 
-from faster_whisper import WhisperModel  # noqa: E402 — must follow CUDA DLL registration
-
 from backend import config, settings as settings_mod
 
 import threading
 
-_model: Optional[WhisperModel] = None
+_model: Any = None
 _model_signature: Optional[tuple[str, str, str]] = None  # (model, device, compute)
-# Serialize calls to get_model() — both the lifespan preload thread and the
+# Serialize calls to get_model(): both the lifespan preload thread and the
 # transcription worker thread can hit this concurrently. faster-whisper's
 # WhisperModel constructor is NOT thread-safe and concurrent calls deadlock
 # during the ctranslate2 GPU init step. The lock means a second caller waits
-# for the first to finish loading, then reuses the cached _model — no extra
-# work, no contention.
+# for the first to finish loading, then reuses the cached _model.
 _model_lock = threading.Lock()
 
-# Public load-state surface — read by the /api/model-status endpoint so the UI
-# can show a "Loading transcription model…" banner during the multi-minute
-# first-launch download. State transitions: idle -> loading -> ready (or error).
-# Updated synchronously inside get_model() since the WhisperModel constructor
-# blocks for the entire download + decode-into-VRAM step.
+# Public load-state surface read by /api/model-status so the UI can show a
+# "Loading transcription model..." banner during the first-launch download.
+# State transitions: idle -> loading -> ready (or error).
 _load_state: dict = {
     "state": "idle",       # idle | loading | ready | error
-    "model": None,         # str — model name being loaded / loaded
-    "device": None,        # str — cuda | cpu | auto
-    "started_at": None,    # float — time.time() when loading began
-    "ready_at": None,      # float — time.time() when load finished
+    "model": None,         # str: model name being loaded / loaded
+    "device": None,        # str: cuda | cpu | auto
+    "started_at": None,    # float: time.time() when loading began
+    "ready_at": None,      # float: time.time() when load finished
     "error": None,         # str | None
 }
 
@@ -99,17 +94,16 @@ def get_load_state() -> dict:
     return dict(_load_state)
 
 
-def get_model() -> WhisperModel:
+def get_model() -> Any:
     """Return the loaded Whisper model, reloading if user settings changed.
 
     Holds _model_lock for the duration of the construct call so concurrent
-    callers (lifespan preload thread + worker thread) serialize — the first
+    callers (lifespan preload thread + worker thread) serialize: the first
     one in does the download/load, every other caller blocks then reuses
     the now-cached _model. Without the lock, faster-whisper's underlying
     ctranslate2 init step deadlocks on concurrent loads.
     """
     global _model, _model_signature
-    import time
     s = settings_mod.current()
     device = settings_mod.resolve_device(s)
     compute = settings_mod.resolve_compute(s)
@@ -126,6 +120,10 @@ def get_model() -> WhisperModel:
             "error": None,
         })
         try:
+            # Lazy-import faster_whisper here so the parent uvicorn process
+            # avoids loading Whisper / PyAV / HF Hub during cold start.
+            from faster_whisper import WhisperModel
+
             _model = WhisperModel(
                 s.model,
                 device=device,
@@ -143,12 +141,13 @@ def get_model() -> WhisperModel:
 def invalidate_model() -> None:
     """Drop the cached model so the next transcribe reloads with new settings."""
     global _model, _model_signature
-    _model = None
-    _model_signature = None
-    _load_state.update({
-        "state": "idle", "model": None, "device": None,
-        "started_at": None, "ready_at": None, "error": None,
-    })
+    with _model_lock:
+        _model = None
+        _model_signature = None
+        _load_state.update({
+            "state": "idle", "model": None, "device": None,
+            "started_at": None, "ready_at": None, "error": None,
+        })
 
 
 def _engine_command(*args: str) -> list[str]:
@@ -187,6 +186,7 @@ def _run_engine_worker(
     args: list[str],
     *,
     progress_cb: Optional[Callable[[str], None]] = None,
+    transcript_id: Optional[int] = None,
     timeout: Optional[int] = None,
 ) -> list[str]:
     """Run a child engine process and consume JSON progress events.
@@ -196,15 +196,24 @@ def _run_engine_worker(
     """
     env = os.environ.copy()
     env.setdefault("PYTHONIOENCODING", "utf-8")
+    cwd = (
+        str(config.APP_DATA)
+        if getattr(sys, "frozen", False)
+        else str(Path(__file__).resolve().parents[1])
+    )
+    popen_kwargs: dict[str, Any] = {}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     proc = subprocess.Popen(
         _engine_command(*args, "--parent-pid", str(os.getpid())),
-        cwd=str(Path(__file__).resolve().parents[1]),
+        cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
         env=env,
+        **popen_kwargs,
     )
     output: list[str] = []
     assert proc.stdout is not None
@@ -216,7 +225,10 @@ def _run_engine_worker(
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get("event") == "phase" and progress_cb:
+            if not isinstance(event, dict):
+                continue
+            ev_name = event.get("event")
+            if ev_name == "phase" and progress_cb:
                 phase = str(event.get("phase") or "")
                 progress_cb(phase)
                 if phase == "loading model":
@@ -233,16 +245,31 @@ def _run_engine_worker(
                         model=s.model,
                         device=settings_mod.resolve_device(s),
                     )
-            elif event.get("event") == "load_state":
+            elif ev_name == "load_state":
                 _set_parent_load_state(
                     str(event.get("state") or "idle"),
                     model=event.get("model"),
                     device=event.get("device"),
                     error=event.get("error"),
                 )
+            elif ev_name == "progress" and transcript_id is not None:
+                raw_pct = event.get("pct")
+                if isinstance(raw_pct, (int, float)):
+                    from backend import db
+                    try:
+                        db.set_progress(transcript_id, max(0.0, min(1.0, float(raw_pct))))
+                    except Exception:
+                        pass
         code = proc.wait(timeout=timeout)
     except Exception:
-        proc.kill()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
         raise
     if code != 0:
         joined = "\n".join(output[-80:])
@@ -451,12 +478,13 @@ def _transcribe_file_in_process(
     audio_path: Path,
     progress_cb: Optional[Callable[[str], None]] = None,
     transcript_id: Optional[int] = None,
+    pct_cb: Optional[Callable[[float], None]] = None,
 ) -> dict:
     """Transcribe an audio file. Returns {text, segments, duration}.
 
-    When `transcript_id` is provided, writes real per-segment progress (0.0-1.0)
-    to the transcripts row via `db.set_progress` so the UI can render a real
-    percentage bar instead of an indeterminate shimmer."""
+    When `transcript_id` or `pct_cb` is provided, emits throttled per-segment
+    progress (0.0-1.0, at least 1% delta or 0.5s elapsed) so the UI can render
+    a real percentage bar instead of an indeterminate shimmer."""
     from backend import db
     from backend.vocab import INITIAL_PROMPT, apply_corrections
     # Surface the cold-start phase separately so the UI can explain the multi-minute
@@ -477,6 +505,8 @@ def _transcribe_file_in_process(
     segments = []
     text_parts = []
     total = info.duration or 0.0
+    last_pct = -1.0
+    last_emit_at = 0.0
     for seg in segments_iter:
         corrected = apply_corrections(seg.text)
         seg_dict: dict = {"start": seg.start, "end": seg.end, "text": corrected}
@@ -487,13 +517,29 @@ def _transcribe_file_in_process(
             ]
         segments.append(seg_dict)
         text_parts.append(corrected)
-        if transcript_id is not None and total > 0:
-            try:
-                pct = max(0.0, min(1.0, seg.end / total))
-                db.set_progress(transcript_id, pct)
-            except Exception:
-                # progress reporting must never break the transcription pipeline
-                pass
+        if (transcript_id is not None or pct_cb is not None) and total > 0:
+            pct = max(0.0, min(1.0, seg.end / total))
+            now = time.monotonic()
+            should_emit = (
+                last_pct < 0.0
+                or (pct - last_pct) >= 0.01
+                or (now - last_emit_at) >= 0.5
+                or (pct >= 1.0 and last_pct < 1.0)
+            )
+            if should_emit:
+                last_pct = pct
+                last_emit_at = now
+                if pct_cb is not None:
+                    try:
+                        pct_cb(pct)
+                    except Exception:
+                        pass
+                if transcript_id is not None:
+                    try:
+                        db.set_progress(transcript_id, pct)
+                    except Exception:
+                        # progress reporting must never break the transcription pipeline
+                        pass
     if transcript_id is not None:
         try:
             db.set_progress(transcript_id, None)
@@ -521,16 +567,25 @@ def transcribe_file(
         out_path = Path(tmp) / "result.json"
         if progress_cb:
             progress_cb("loading model")
-        _run_engine_worker(
-            [
-                "transcribe-file-worker",
-                "--input-path",
-                str(audio_path),
-                "--output-path",
-                str(out_path),
-            ],
-            progress_cb=progress_cb,
-        )
+        try:
+            _run_engine_worker(
+                [
+                    "transcribe-file-worker",
+                    "--input-path",
+                    str(audio_path),
+                    "--output-path",
+                    str(out_path),
+                ],
+                progress_cb=progress_cb,
+                transcript_id=transcript_id,
+            )
+        finally:
+            if transcript_id is not None:
+                from backend import db
+                try:
+                    db.set_progress(transcript_id, None)
+                except Exception:
+                    pass
         try:
             return json.loads(out_path.read_text(encoding="utf-8"))
         except OSError as e:

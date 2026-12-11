@@ -1,13 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the Whisker engine sidecar binary.
+"""PyInstaller spec for the Whisker engine sidecar (--onedir).
 
-Produces a onefile whisker-engine.exe. The Avalonia shell spawns it as
-`whisker-engine.exe serve --parent-pid <pid>` (see desktop/Services/EngineProcess.cs),
-and desktop/build-release.ps1 expects to find it at
-build/_pyinstaller-dist/whisker-engine.exe.
+Produces a directory bundle under build/_pyinstaller-dist/whisker-engine/
+containing whisker-engine(.exe) and _internal/. The Avalonia shell spawns it as
+`whisker-engine serve --host 127.0.0.1 --port <port> --parent-pid <pid> --watch-stdin`
+(see desktop/Services/EngineProcess.cs), and the release build scripts copy the
+entire directory into publish/Resources/engine/.
 
 Run from the project root. The --distpath is NOT optional: without it PyInstaller
-writes to ./dist and build-release.ps1 then fails with "Engine binary missing".
+writes to ./dist and the release scripts fail with "Engine binary missing".
 
     backend/.venv/Scripts/python.exe -m PyInstaller --noconfirm \
         --distpath build/_pyinstaller-dist --workpath build/_pyinstaller-work \
@@ -20,22 +21,42 @@ import importlib.util
 import os
 import sys
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import (
+    collect_data_files,
+    collect_dynamic_libs,
+    collect_submodules,
+)
 
 
 PROJECT_ROOT = Path(SPECPATH).parent.resolve()
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def _keep_cuda_dll(filename: str) -> bool:
+    low = filename.lower()
+    if low.endswith(".alt.dll") or low.startswith("nvblas"):
+        return False
+    return True
+
+
+def _is_native_library(filename: str) -> bool:
+    low = filename.lower()
+    return low.endswith((".dll", ".so", ".dylib")) or ".so." in low
 
 
 # Bundle CUDA runtime DLLs from the pip-installed nvidia wheels so the
-# packaged binary doesn't require a system CUDA install. transcribe.py adds
+# packaged engine doesn't require a system CUDA install. CTranslate2 only uses
+# cublas + cudnn (cuda_nvrtc is unused and adds ~178 MB). transcribe.py adds
 # the bundled directories to the DLL search path at startup.
-_NVIDIA_SUBS = {"nvidia.cublas": "cublas", "nvidia.cudnn": "cudnn", "nvidia.cuda_nvrtc": "cuda_nvrtc"}
+_NVIDIA_SUBS = {"nvidia.cublas": "cublas", "nvidia.cudnn": "cudnn"}
 
 binaries = []
 _found = {}
 for wheel, sub in _NVIDIA_SUBS.items():
     try:
-        got = collect_dynamic_libs(wheel)
+        raw = collect_dynamic_libs(wheel)
+        got = [item for item in raw if _keep_cuda_dll(Path(item[0]).name)]
     except Exception as e:
         got = []
         print(f"[spec] WARNING: could not collect DLLs for {wheel}: {e}")
@@ -61,7 +82,7 @@ if _empty:
                 lib_dir = nvidia_root / sub / "lib"
             if not lib_dir.exists():
                 continue
-            dlls = list(lib_dir.glob("*.dll"))
+            dlls = [dll for dll in lib_dir.glob("*.dll") if _keep_cuda_dll(dll.name)]
             for dll in dlls:
                 binaries.append((str(dll), f"nvidia/{sub}/bin"))
             _found[sub] += len(dlls)
@@ -88,29 +109,39 @@ else:
 
 
 datas = []
-# faster-whisper + ctranslate2 ship a few data files (tokenizers, vocab).
+# Filter native libraries out of ctranslate2 data files so ctranslate2.dll
+# (57 MB) is not duplicated alongside binaries.
 try:
-    datas += collect_data_files("ctranslate2")
+    datas += [
+        item for item in collect_data_files("ctranslate2")
+        if not _is_native_library(Path(item[0]).name)
+    ]
 except Exception:
     pass
-try:
-    datas += collect_data_files("faster_whisper")
-except Exception:
-    pass
+
+# Fail fast if faster_whisper assets (Silero VAD ONNX, etc.) cannot be collected.
+datas += collect_data_files("faster_whisper")
+
 # tiktoken / huggingface_hub assets
 try:
     datas += collect_data_files("tokenizers")
 except Exception:
     pass
 
-# Alembic loads migration files dynamically by file path, so bundle the whole
-# migrations directory plus alembic.ini.
-datas += [(str(PROJECT_ROOT / "backend" / "migrations"), "backend/migrations")]
+# Alembic loads migration files dynamically by file path, so bundle only .py
+# files under backend/migrations (excluding __pycache__) plus alembic.ini.
+_migrations_root = PROJECT_ROOT / "backend" / "migrations"
+for _py_file in sorted(_migrations_root.rglob("*.py")):
+    if "__pycache__" in _py_file.parts:
+        continue
+    _rel_dir = _py_file.relative_to(_migrations_root).parent
+    _dest_dir = (Path("backend/migrations") / _rel_dir).as_posix()
+    datas.append((str(_py_file), _dest_dir))
 if (PROJECT_ROOT / "backend" / "alembic.ini").exists():
     datas += [(str(PROJECT_ROOT / "backend" / "alembic.ini"), "backend")]
 
 # Frontend SPA bundle: the engine serves it via FastAPI StaticFiles at "/" so
-# the desktop WebView (production) can load the UI from http://127.0.0.1:8765.
+# the desktop WebView (production) can load the UI from the local loopback port.
 # main.py computes _FRONTEND_DIST = <parent of backend/>/frontend/dist, which in
 # the frozen bundle resolves to _MEIPASS/frontend/dist, hence the destination.
 _frontend_dist = PROJECT_ROOT / "frontend" / "dist"
@@ -126,24 +157,16 @@ else:
 hiddenimports = [
     "uvicorn.logging",
     "uvicorn.protocols.http.h11_impl",
-    "uvicorn.protocols.websockets.wsproto_impl",
+    "uvicorn.protocols.websockets.websockets_impl",
     "uvicorn.lifespan.on",
     "uvicorn.loops.asyncio",
     # FastAPI dynamic imports
     "fastapi.staticfiles",
     "starlette.middleware.cors",
-    # SQLAlchemy dialects
+    # SQLAlchemy dialect
     "sqlalchemy.dialects.sqlite",
-    "sqlalchemy.dialects.postgresql",
     # Alembic loads migration modules dynamically
-    "backend.migrations.versions.0001_initial_schema",
-    "backend.migrations.versions.0002_add_orgs",
-    "backend.migrations.versions.0003_split_segments",
-    "backend.migrations.versions.0004_add_jobs",
-    "backend.migrations.versions.0005_rename_audio_to_blob",
-    "backend.migrations.versions.0006_add_source_path",
-    "backend.migrations.versions.0007_use_fts_helper",
-    "backend.migrations.versions.0008_add_studio_sessions",
+    *collect_submodules("backend.migrations.versions"),
     # MCP server
     "mcp.server.fastmcp",
     # Our handlers (registered via decorator at import time)
@@ -163,9 +186,21 @@ a = Analysis(
     hookspath=[],
     runtime_hooks=[],
     excludes=[
-        # Cuts ~50MB of unused matplotlib/scipy bloat from transitive deps
-        "matplotlib", "scipy.spatial", "scipy.io",
-        "tkinter", "PIL.ImageQt",
+        # Cuts unused transitive bloat from the desktop bundle
+        "matplotlib",
+        "scipy.spatial",
+        "scipy.io",
+        "tkinter",
+        "PIL.ImageQt",
+        "pytest",
+        "_pytest",
+        "boto3",
+        "botocore",
+        "psycopg",
+        "psycopg_binary",
+        "pygments",
+        "setuptools",
+        "procrastinate",
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
@@ -180,17 +215,24 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=None)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="whisker-engine",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,  # UPX often breaks faster-whisper's bundled DLLs
-    upx_exclude=[],
-    runtime_tmpdir=None,
     console=True,  # Keep stdout/stderr visible to the desktop shell pipe
     icon=None,
+)
+
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="whisker-engine",
 )

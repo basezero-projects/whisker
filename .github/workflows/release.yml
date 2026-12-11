@@ -46,6 +46,46 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=v$VER" >> "$GITHUB_OUTPUT"
 
+      - name: Verify version parity across desktop, frontend, and backend
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          expected = os.environ["RELEASE_VERSION"].strip()
+
+          csproj = Path("desktop/Whisker.Desktop.csproj").read_text(encoding="utf-8")
+          m_csproj = re.search(r"<Version>\s*([^<\s]+)\s*</Version>", csproj)
+          csproj_ver = m_csproj.group(1) if m_csproj else ""
+
+          pkg = json.loads(Path("frontend/package.json").read_text(encoding="utf-8"))
+          frontend_ver = str(pkg.get("version", "")).strip()
+
+          main_py = Path("backend/main.py").read_text(encoding="utf-8")
+          m_main = re.search(r'def about_info\b.*?"version"\s*:\s*"([^"]+)"', main_py, re.S)
+          backend_ver = m_main.group(1) if m_main else ""
+
+          mismatches = []
+          for label, found in [
+              ("desktop/Whisker.Desktop.csproj", csproj_ver),
+              ("frontend/package.json", frontend_ver),
+              ("backend/main.py", backend_ver),
+          ]:
+              if found != expected:
+                  mismatches.append(f"  - {label}: found '{found}', expected '{expected}'")
+
+          if mismatches:
+              print("Version parity check failed:\n" + "\n".join(mismatches), file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Version parity verified: {expected}")
+          PY
+
       - name: Create or update draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,7 +101,7 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Whisker $VERSION" "${NOTES_ARGS[@]}"
           else
-            gh release create "$TAG" --draft --title "Whisker $VERSION" "${NOTES_ARGS[@]}"
+            gh release create "$TAG" --target "${{ github.sha }}" --draft --title "Whisker $VERSION" "${NOTES_ARGS[@]}"
           fi
 
   build-windows:
@@ -108,13 +148,13 @@ jobs:
       - name: Install Velopack CLI and package Windows installer
         shell: pwsh
         run: |
-          dotnet tool install --global vpk
+          dotnet tool install --global vpk --version 0.0.1298
           $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
           if (Test-Path desktop/Releases) { Remove-Item -Recurse -Force desktop/Releases }
           pwsh -NoProfile -File desktop/build-release.ps1 `
             -Version "${{ needs.prepare.outputs.version }}" `
             -Channel win `
-            -Delta none
+            -Delta normal
 
       - name: Upload Windows Velopack artifacts to draft release
         shell: pwsh
@@ -164,7 +204,7 @@ jobs:
 
       - name: Install Velopack CLI and package macOS app
         run: |
-          dotnet tool install --global vpk
+          dotnet tool install --global vpk --version 0.0.1298
           export PATH="$HOME/.dotnet/tools:$PATH"
           rm -rf desktop/Releases
           bash desktop/build-release-macos.sh \
@@ -184,7 +224,7 @@ jobs:
 
   publish:
     needs: [prepare, build-windows, build-macos]
-    if: always() && needs.prepare.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    if: needs.prepare.result == 'success' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Publish GitHub Release

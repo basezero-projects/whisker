@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -28,7 +29,7 @@ import typer
 import uvicorn
 
 
-app = typer.Typer(help="whisker-engine — transcription engine CLI", no_args_is_help=True)
+app = typer.Typer(help="whisker-engine transcription engine CLI", no_args_is_help=True)
 
 
 if sys.platform == "win32":
@@ -100,21 +101,66 @@ def _parent_alive(pid: int) -> bool:
             return True  # transient, don't kill on it
 
 
+def _terminate_self(reason: str) -> None:
+    """Write a shutdown breadcrumb and exit this engine process immediately.
+
+    On POSIX, if this process is the leader of its own process group, signal
+    the group with SIGTERM first so child workers terminate alongside it.
+    """
+    try:
+        sys.stderr.write(f"[whisker-engine] {reason}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+    if sys.platform != "win32":
+        try:
+            pid = os.getpid()
+            if os.getpgid(0) == pid:
+                os.killpg(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    os._exit(0)
+
+
+def _start_stdin_eof_watchdog() -> None:
+    """Exit immediately when the desktop host closes stdin or dies.
+
+    Started before migrations so an orphaned engine exits right away even if
+    the host crashes during cold startup.
+    """
+    def _watch() -> None:
+        try:
+            stream = getattr(sys.stdin, "buffer", sys.stdin)
+            if stream is None:
+                return
+            try:
+                fd = stream.fileno()
+            except Exception:
+                fd = None
+            if fd is not None:
+                while True:
+                    chunk = os.read(fd, 1024)
+                    if not chunk:
+                        break
+            else:
+                while True:
+                    chunk = stream.read(1024)
+                    if not chunk:
+                        break
+        except Exception:
+            pass
+        _terminate_self("stdin closed, self-terminating")
+
+    t = threading.Thread(target=_watch, daemon=True, name="stdin-eof-watchdog")
+    t.start()
+
+
 def _start_parent_watchdog(parent_pid: int, poll_interval: float = 2.0) -> None:
     """Spawn a daemon thread that hard-exits this process if `parent_pid` dies.
 
-    Solves the engine-orphan-on-close bug: when Tauri's app.exe dies for any
-    reason — clean exit, crash, Task Manager → End Task, force-quit, BSOD —
-    Windows doesn't reliably propagate that to spawned sidecar children. The
-    PyInstaller engine.exe would otherwise survive forever, holding ~7 GB RAM
-    and port 8765, and the next launch would silently fail because the new
-    engine couldn't bind. Polling the parent PID and calling os._exit(0) on
-    death is the simplest cross-platform fix that covers every shutdown path.
-
-    Safety rails: requires THREE consecutive "dead" ticks (~6s) before
-    exiting, so a single hiccup in the OS query layer can't bring down a
-    healthy engine. Also leaves a one-line breadcrumb to stderr right before
-    os._exit so we can grep prod logs if this ever fires unexpectedly.
+    Backup watchdog alongside stdin EOF watching: requires THREE consecutive
+    "dead" ticks (~6s) before exiting so a transient OS query hiccup cannot
+    bring down a healthy engine.
     """
     REQUIRED_DEAD_TICKS = 3
 
@@ -127,15 +173,9 @@ def _start_parent_watchdog(parent_pid: int, poll_interval: float = 2.0) -> None:
                 continue
             dead_streak += 1
             if dead_streak >= REQUIRED_DEAD_TICKS:
-                try:
-                    sys.stderr.write(
-                        f"[whisker-engine] parent PID {parent_pid} gone for "
-                        f"{REQUIRED_DEAD_TICKS} ticks — self-terminating\n"
-                    )
-                    sys.stderr.flush()
-                except Exception:
-                    pass
-                os._exit(0)
+                _terminate_self(
+                    f"parent PID {parent_pid} gone for {REQUIRED_DEAD_TICKS} ticks, self-terminating"
+                )
 
     t = threading.Thread(target=_watch, daemon=True, name="parent-watchdog")
     t.start()
@@ -157,19 +197,26 @@ def serve(
         "--parent-pid",
         help="If set, self-terminate when this PID dies so the engine sidecar never outlives the desktop shell.",
     ),
+    watch_stdin: bool = typer.Option(
+        False,
+        "--watch-stdin",
+        help="If set, self-terminate immediately when stdin reaches EOF.",
+    ),
 ):
     """Run the FastAPI app via uvicorn.
 
-    Runs Alembic migrations first (idempotent — no-ops on up-to-date DBs).
+    Runs Alembic migrations first (idempotent; no-ops on up-to-date DBs).
     This is what makes the PyInstaller-packed sidecar a one-step launch:
     users have no separate Python install to run `migrate` themselves.
     """
+    if watch_stdin:
+        _start_stdin_eof_watchdog()
+    if parent_pid is not None:
+        _start_parent_watchdog(parent_pid)
     from backend import observability
     observability.init()
     from backend import database
     database.run_migrations()
-    if parent_pid is not None:
-        _start_parent_watchdog(parent_pid)
     uvicorn.run(
         "backend.main:app",
         host=host,
@@ -288,8 +335,15 @@ def transcribe_file_worker(
     def progress(phase: str) -> None:
         _emit_worker_event({"event": "phase", "phase": phase})
 
+    def on_pct(pct: float) -> None:
+        _emit_worker_event({"event": "progress", "pct": round(pct, 4)})
+
     try:
-        result = transcribe._transcribe_file_in_process(input_path, progress_cb=progress)
+        result = transcribe._transcribe_file_in_process(
+            input_path,
+            progress_cb=progress,
+            pct_cb=on_pct,
+        )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(json.dumps(result), encoding="utf-8")
     except Exception:

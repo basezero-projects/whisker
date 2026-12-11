@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.19.3] - 2026-12-11
+
+### Changed
+- **Switched desktop engine packaging from `--onefile` to `--onedir` and trimmed bloat**: `build/whisker-engine.spec` now produces a `--onedir` bundle (`COLLECT`) instead of unpacking 2.16 GB into `%TEMP%\_MEI*` on every transcription and leaking 2.16 GB on close. Re-enabled Velopack `--delta normal` in `desktop/build-release.ps1`, `desktop/build-release-macos.sh`, and `.github/workflows/release.yml`, dropped unused `nvidia.cuda_nvrtc` / duplicate `ctranslate2.dll` / AWS `boto3` / `pytest` / `psycopg` bloat from the sidecar, and removed unused `CommunityToolkit.Mvvm` from `Whisker.Desktop.csproj`.
+
+### Added
+- **Single-instance guard, ephemeral port, and startup nonce**: `desktop/Program.cs` enforces one running desktop instance per OS (named `Mutex` on Windows, exclusive `.instance.lock` on macOS/Linux). `EngineProcess.cs` binds an ephemeral free loopback port, verifies a per-launch `WHISKER_INSTANCE_NONCE` on `/api/about`, logs stdout/stderr to `engine.log`, and uses `--watch-stdin` for instant parent-death shutdown across Windows and macOS.
+- **Live per-segment transcription progress**: `backend/transcribe.py` and `backend/cli.py` now stream throttled `progress` events from `transcribe-file-worker` into `db.set_progress`, fixing the previously dead progress bar.
+- **macOS `Info.plist` and error recovery UI**: Added `desktop/Info.plist` (`dev.syvr.whisker`), pinned `vpk --version 0.0.1298` and added version-parity + dual-platform publish guards in `.github/workflows/release.yml`, and added Retry and Close buttons on `MainWindow.axaml`'s startup error screen.
+
+### Fixed
+- **Desktop shell WebView and updater races**: Hardened `UpdateService.cs` synchronization (all state under `_stateLock`, `StateChanged` outside lock, `WaitExitThenApplyUpdates` + graceful UI-thread close so failed updates never brick the engine), moved Windows WebView2 `UserDataFolder` out of Velopack's `current\` folder, gated `FocusSink` to Windows minimize-restore only, added `NewWindowRequested` and `NavigationStarted` handlers so external links open in the default browser and file drops cannot hijack the UI, awaited `InvokeScript`, and wired `window`/`set-title`.
+
 ## [0.19.2] - 2026-12-11
 
 ### Fixed

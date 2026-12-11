@@ -1,9 +1,15 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using Whisker.Desktop.Services;
 
@@ -13,7 +19,12 @@ public partial class MainWindow : Window
 {
     private readonly EngineProcess _engine = new();
     private readonly UpdateService _updates;
+    private readonly CancellationTokenSource _startupCts = new();
     private NativeWebView? _webView;
+    private bool _closed;
+    private bool _starting;
+    private bool _updatesStarted;
+    private bool _wasMinimized;
 
     public MainWindow()
     {
@@ -25,24 +36,47 @@ public partial class MainWindow : Window
         if (OperatingSystem.IsMacOS())
         {
             ExtendClientAreaToDecorationsHint = false;
-            Title = "Whisker";
         }
 
-        _updates = new UpdateService(() => _engine.Dispose());
+        _updates = new UpdateService(() => Dispatcher.UIThread.Post(Close));
         _updates.StateChanged += PushUpdateStateToWebView;
 
         Closed += OnClosed;
         Opened += async (_, _) => await StartupAsync();
 
-        // Pin focus to the FocusSink on every Activated event. This avoids the
-        // Avalonia.Controls.WebView 12.0.0 crash on Windows where activation
-        // routes focus into WebView2 while CoreWebView2Controller is in a
-        // transitional state and MoveFocus throws E_INVALIDARG.
-        Activated += (_, _) =>
+        // On Windows, pin focus to FocusSink ONLY when transitioning out of
+        // WindowState.Minimized. This avoids the Avalonia.Controls.WebView
+        // 12.0.0 crash where restore-from-minimized routes focus into WebView2
+        // while CoreWebView2Controller is transitional (MoveFocus E_INVALIDARG),
+        // without stealing keyboard focus on normal Alt-Tab or on macOS.
+        if (OperatingSystem.IsWindows())
         {
-            var sink = this.FindControl<Panel>("FocusSink");
-            sink?.Focus();
-        };
+            PropertyChanged += OnWindowPropertyChanged;
+            Activated += OnWindowActivated;
+        }
+    }
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property != WindowStateProperty) return;
+        if (WindowState == WindowState.Minimized)
+        {
+            _wasMinimized = true;
+        }
+        else if (_wasMinimized)
+        {
+            _wasMinimized = false;
+            this.FindControl<Panel>("FocusSink")?.Focus();
+        }
+    }
+
+    private void OnWindowActivated(object? sender, EventArgs e)
+    {
+        if (_wasMinimized && WindowState != WindowState.Minimized)
+        {
+            _wasMinimized = false;
+            this.FindControl<Panel>("FocusSink")?.Focus();
+        }
     }
 
     // Drag-region for the loading overlay during engine cold start.
@@ -52,11 +86,27 @@ public partial class MainWindow : Window
             BeginMoveDrag(e);
     }
 
+    private async void RetryButton_Click(object? sender, RoutedEventArgs e)
+    {
+        await StartupAsync();
+    }
+
+    private void CloseButton_Click(object? sender, RoutedEventArgs e)
+    {
+        Close();
+    }
+
     private async Task StartupAsync()
     {
+        if (_closed || _starting) return;
+        _starting = true;
+
         var statusText = this.FindControl<TextBlock>("StatusText")!;
+        var errorActions = this.FindControl<StackPanel>("ErrorActions")!;
         var overlay = this.FindControl<Border>("LoadingOverlay")!;
         var rootGrid = this.FindControl<Grid>("RootGrid")!;
+
+        errorActions.IsVisible = false;
 
         try
         {
@@ -64,39 +114,147 @@ public partial class MainWindow : Window
             await _engine.StartAsync(_ => { /* keep engine stdout out of UI */ });
 
             statusText.Text = "WARMING MODELS";
-            await _engine.WaitForReadyAsync(TimeSpan.FromSeconds(60));
+            await _engine.WaitForReadyAsync(TimeSpan.FromSeconds(60), _startupCts.Token);
 
+            if (_closed) return;
             statusText.Text = "ALMOST READY";
 
             // Construct the WebView only after the engine is serving. Adding it
             // earlier on Windows realizes the WebView2 HWND over the loading
             // overlay regardless of Avalonia Z-order.
-            var webView = new NativeWebView
-            {
-                Source = new Uri($"http://127.0.0.1:{_engine.Port}"),
-            };
+            var webView = new NativeWebView();
+            webView.EnvironmentRequested += OnWebViewEnvironmentRequested;
+            webView.NavigationStarted += OnWebViewNavigationStarted;
+            webView.NewWindowRequested += OnWebViewNewWindowRequested;
             webView.WebMessageReceived += OnWebMessageReceived;
-            webView.NavigationCompleted += (_, _) => PushUpdateStateToWebView(_updates.CurrentState);
+            webView.NavigationCompleted += OnWebViewNavigationCompleted;
+            webView.Source = new Uri($"http://{_engine.Host}:{_engine.Port}");
+
             _webView = webView;
             rootGrid.Children.Insert(0, webView);
             overlay.IsVisible = false;
         }
+        catch (OperationCanceledException) when (_closed || _startupCts.IsCancellationRequested)
+        {
+            return;
+        }
         catch (Exception ex)
         {
-            statusText.Text = $"ENGINE FAILED: {ex.Message}".ToUpperInvariant();
+            if (!_closed)
+            {
+                statusText.Text = $"ENGINE FAILED: {ex.Message}".ToUpperInvariant();
+                errorActions.IsVisible = true;
+            }
+        }
+        finally
+        {
+            _starting = false;
         }
 
-        _updates.StartBackgroundChecks();
+        if (!_closed && !_updatesStarted)
+        {
+            _updatesStarted = true;
+            _updates.StartBackgroundChecks();
+        }
+    }
+
+    private void OnWebViewEnvironmentRequested(object? sender, WebViewEnvironmentRequestedEventArgs e)
+    {
+#if DEBUG
+        e.EnableDevTools = true;
+#else
+        e.EnableDevTools = false;
+#endif
+        if (OperatingSystem.IsWindows() && e is WindowsWebView2EnvironmentRequestedEventArgs winArgs)
+        {
+            var userDataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Whisker",
+                "WebView2");
+            Directory.CreateDirectory(userDataDir);
+            winArgs.UserDataFolder = userDataDir;
+        }
+    }
+
+    private void OnWebViewNavigationStarted(object? sender, WebViewNavigationStartingEventArgs e)
+    {
+        var uri = e.Request;
+        if (uri is null) return;
+
+        if (IsAllowedWebViewUri(uri))
+            return;
+
+        e.Cancel = true;
+
+        // Open external http/https links in the system browser; silently drop
+        // file:// and other non-web schemes.
+        if (uri.IsAbsoluteUri && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            OpenExternalUri(uri);
+    }
+
+    private void OnWebViewNewWindowRequested(object? sender, WebViewNewWindowRequestedEventArgs e)
+    {
+        e.Handled = true;
+        OpenExternalUri(e.Request);
+    }
+
+    private void OnWebViewNavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
+    {
+        PushUpdateStateToWebView(_updates.CurrentState);
+    }
+
+    private bool IsAllowedWebViewUri(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri) return false;
+
+        if (string.Equals(uri.AbsoluteUri, "about:blank", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (uri.Scheme == Uri.UriSchemeHttp
+            && string.Equals(uri.Host, _engine.Host, StringComparison.OrdinalIgnoreCase)
+            && uri.Port == _engine.Port)
+        {
+            return true;
+        }
+
+        // Allow YouTube embed iframes used by Studio's YouTubePlayer.
+        if (uri.Scheme == Uri.UriSchemeHttps
+            && (string.Equals(uri.Host, "www.youtube.com", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Host, "www.youtube-nocookie.com", StringComparison.OrdinalIgnoreCase))
+            && uri.AbsolutePath.StartsWith("/embed/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void OpenExternalUri(Uri? uri)
+    {
+        if (uri is null || !uri.IsAbsoluteUri) return;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+        }
+        catch
+        {
+            // Ignore shell launch errors if no default browser is registered.
+        }
     }
 
     private void PushUpdateStateToWebView(UpdateState state)
     {
+        if (_closed) return;
         var json = JsonSerializer.Serialize(state);
-        Dispatcher.UIThread.Post(() =>
+        Dispatcher.UIThread.Post(async () =>
         {
+            if (_closed) return;
+            var webView = _webView;
+            if (webView is null) return;
             try
             {
-                _webView?.InvokeScript($"window.__whiskerUpdateState && window.__whiskerUpdateState({json});");
+                await webView.InvokeScript($"window.__whiskerUpdateState && window.__whiskerUpdateState({json});");
             }
             catch
             {
@@ -109,17 +267,20 @@ public partial class MainWindow : Window
     /// Bridge from the React UI (running inside NativeWebView) to the host
     /// Window and Velopack updater.
     /// </summary>
-    private void OnWebMessageReceived(object? sender, Avalonia.Controls.WebMessageReceivedEventArgs e)
+    private void OnWebMessageReceived(object? sender, WebMessageReceivedEventArgs e)
     {
-        if (string.IsNullOrEmpty(e.Body)) return;
+        if (_closed || string.IsNullOrEmpty(e.Body)) return;
+        var body = e.Body;
         Dispatcher.UIThread.Post(() =>
         {
+            if (_closed) return;
             try
             {
-                using var doc = JsonDocument.Parse(e.Body);
+                using var doc = JsonDocument.Parse(body);
                 var root = doc.RootElement;
-                if (!root.TryGetProperty("kind", out var kindEl)) return;
-                if (!root.TryGetProperty("action", out var actEl)) return;
+                if (root.ValueKind != JsonValueKind.Object) return;
+                if (!root.TryGetProperty("kind", out var kindEl) || kindEl.ValueKind != JsonValueKind.String) return;
+                if (!root.TryGetProperty("action", out var actEl) || actEl.ValueKind != JsonValueKind.String) return;
 
                 var kind = kindEl.GetString();
                 var action = actEl.GetString();
@@ -138,6 +299,15 @@ public partial class MainWindow : Window
                             WindowState = WindowState == WindowState.Maximized
                                 ? WindowState.Normal
                                 : WindowState.Maximized;
+                            break;
+                        case "set-title":
+                            if (root.TryGetProperty("title", out var titleEl)
+                                && titleEl.ValueKind == JsonValueKind.String)
+                            {
+                                var nextTitle = titleEl.GetString();
+                                if (!string.IsNullOrWhiteSpace(nextTitle))
+                                    Title = nextTitle;
+                            }
                             break;
                         case "close":
                             Close();
@@ -195,6 +365,21 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        _closed = true;
+
+        try { _startupCts.Cancel(); } catch { }
+        _startupCts.Dispose();
+
+        if (_webView is { } webView)
+        {
+            webView.EnvironmentRequested -= OnWebViewEnvironmentRequested;
+            webView.NavigationStarted -= OnWebViewNavigationStarted;
+            webView.NewWindowRequested -= OnWebViewNewWindowRequested;
+            webView.WebMessageReceived -= OnWebMessageReceived;
+            webView.NavigationCompleted -= OnWebViewNavigationCompleted;
+            _webView = null;
+        }
+
         _updates.StateChanged -= PushUpdateStateToWebView;
         _updates.Dispose();
         _engine.Dispose();

@@ -24,7 +24,7 @@
 
 </div>
 
-Transcribe videos, playlists, and local audio files on your own hardware, search everything instantly in a local SQLite library, and query your transcripts from Claude Code or Gemini without paying per-minute cloud transcription fees. Runs as a Windows desktop app or as a self-hosted Docker web app.
+Transcribe videos from YouTube, TikTok, Instagram, Facebook, X, Twitch, or any other site supported by `yt-dlp` (plus playlists and local audio/video files) on your own hardware, search everything instantly in a local SQLite library, and query your transcripts from Claude Code or Gemini without paying per-minute cloud transcription fees. Runs as a Windows desktop app or as a self-hosted Docker web app.
 
 <p align="center">
   <img src="docs/assets/screenshot.png" alt="Whisker desktop interface showing the searchable transcript history, tag filters, action toolbar, and timestamped transcript reader" width="100%" />
@@ -34,7 +34,7 @@ Transcribe videos, playlists, and local audio files on your own hardware, search
 
 | Feature | Details |
 | :--- | :--- |
-| **Local transcription** | Paste a video URL, playlist URL, or pick a local audio/video file. Downloads via `yt-dlp` and transcribes locally with `faster-whisper` (NVIDIA CUDA `float16` when available, automatic CPU `int8` fallback otherwise). |
+| **Local transcription** | Paste a link from YouTube, TikTok, Instagram, Facebook, X, Twitch, or any other `yt-dlp`-supported site, a playlist URL, or pick a local audio/video file. Downloads via `yt-dlp` and transcribes locally with `faster-whisper` (NVIDIA CUDA `float16` when available, automatic CPU `int8` fallback otherwise). |
 | **Library and playback** | SQLite + FTS5 full-text search across titles and transcript bodies, custom tags, auto-tag rules, queue management, and inline audio playback synced to timestamps. |
 | **Visual transcripts** | Optional visual mode extracts matched keyframe screenshots at visual cues in videos and exports portable Markdown alongside JPEGs. |
 | **Whisker Studio (BYOK Gemini)** | Open a local audio/video file (up to 2 GB) or a YouTube link and ask Gemini questions about it using your own Gemini API key, with saved sessions and timestamped notes. |

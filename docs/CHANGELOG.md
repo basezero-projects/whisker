@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.18.2] - 2026-12-11
+
+### Changed
+- **Clarified supported video sites in README**: Updated the README intro and feature table to call out YouTube, TikTok, Instagram, Facebook, X, Twitch, and any other `yt-dlp`-supported site alongside playlists and local audio/video files.
+
 ## [0.18.1] - 2026-12-11
 
 ### Added

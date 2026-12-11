@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { publishMediaKeyStatus, useMediaKeyStatus } from "@/hooks/useMediaKeyStatus";
 import type { UpdaterHandle } from "@/hooks/useUpdater";
 import { api } from "@/lib/api";
-import { isMac } from "@/lib/platform";
+import { keyStorageLabel, localDeviceLabel } from "@/lib/platform";
 import type { AppSettings } from "@/lib/types";
 
 interface Props {
@@ -31,6 +31,7 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
   const [device, setDevice] = useState<"auto" | "cuda" | "cpu">("auto");
   const [compute, setCompute] = useState("");
   const [saving, setSaving] = useState(false);
+  const [preloading, setPreloading] = useState(false);
   const [geminiKey, setGeminiKey] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const [removingKey, setRemovingKey] = useState(false);
@@ -60,11 +61,36 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
     try {
       const updated = await api.updateSettings({ model, device, compute });
       setSettings(updated);
+      setModel(updated.model);
+      setDevice(updated.device);
+      setCompute(updated.compute);
       toast.success("Settings saved. Reload the next transcription to apply them.");
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const preloadSelectedModel = async () => {
+    if (!settings || preloading || saving) return;
+    setPreloading(true);
+    try {
+      // Save unsaved dropdown changes first so the engine loads the chosen model.
+      if (dirty) {
+        const updated = await api.updateSettings({ model, device, compute });
+        setSettings(updated);
+        setModel(updated.model);
+        setDevice(updated.device);
+        setCompute(updated.compute);
+      }
+      await api.preloadModel();
+      window.dispatchEvent(new CustomEvent("whisker:model-preload-started"));
+      toast.success("Model download started. Watch the banner at the top of the window for progress.");
+    } catch (e) {
+      toast.error(`Couldn't start download: ${(e as Error).message}`);
+    } finally {
+      setPreloading(false);
     }
   };
 
@@ -77,7 +103,7 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
       await api.saveMediaKey(value);
       setGeminiKey("");
       publishMediaKeyStatus(true);
-      toast.success("Gemini API key saved securely on this PC.");
+      toast.success(`Gemini API key saved securely on ${localDeviceLabel}.`);
     } catch (caught) {
       setKeyError((caught as Error).message);
     } finally {
@@ -140,25 +166,13 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
                 </select>
                 <Button
                   variant="ghost"
-                  onClick={async () => {
-                    try {
-                      // If the user changed the dropdown but didn't save, save first
-                      // so the engine actually loads the chosen model rather than the
-                      // previously-saved one.
-                      if (dirty) {
-                        await api.updateSettings({ model, device, compute });
-                        setSettings((s) => (s ? { ...s, model, device, compute } : s));
-                      }
-                      await api.preloadModel();
-                      toast.success("Model download started. Watch the banner at the top of the window for progress.");
-                    } catch (e) {
-                      toast.error(`Couldn't start download: ${(e as Error).message}`);
-                    }
-                  }}
+                  onClick={() => void preloadSelectedModel()}
+                  disabled={preloading || saving}
                   className="border border-border-hairline hover:border-border-strong px-3 whitespace-nowrap"
                   title="Download the selected model now so the first transcription doesn't have to wait"
                 >
-                  Download now
+                  {preloading && <LoaderCircle className="h-3.5 w-3.5 animate-spin" />}
+                  {preloading ? "Starting..." : "Download now"}
                 </Button>
               </div>
               {selectedModel && (
@@ -225,9 +239,7 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
                     <KeyRound className="h-3.5 w-3.5" /> Gemini API key
                   </div>
                   <p className="mt-1 text-[11px] leading-relaxed text-fg-subtle">
-                    {isMac
-                      ? "Saved in macOS Keychain. Whisker never shows the stored key."
-                      : "Saved in Windows encrypted storage. Whisker never shows the stored key."}
+                    Saved in {keyStorageLabel}. Whisker never shows the stored key.
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-fg-muted" aria-live="polite">

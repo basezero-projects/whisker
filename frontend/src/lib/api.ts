@@ -42,11 +42,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  listTranscripts: () => request<TranscriptRow[]>("/api/transcripts"),
-  getTranscript: (id: number) => request<Transcript>(`/api/transcripts/${id}`),
-  searchTranscripts: (q: string, limit = 40) =>
+  listTranscripts: (signal?: AbortSignal) =>
+    request<TranscriptRow[]>("/api/transcripts", { signal }),
+  getTranscript: (id: number, signal?: AbortSignal) =>
+    request<Transcript>(`/api/transcripts/${id}`, { signal }),
+  searchTranscripts: (q: string, limit = 40, options?: { signal?: AbortSignal }) =>
     request<SearchHit[]>(
-      `/api/transcripts/search?q=${encodeURIComponent(q)}&limit=${limit}`
+      `/api/transcripts/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+      { signal: options?.signal }
     ),
   createTranscription: (url: string, force = false, visual_mode = false) =>
     request<TranscribeResponse>("/api/transcribe", {
@@ -76,8 +79,8 @@ export const api = {
     request<{ queued: number }>("/api/transcripts/retranscribe-errored", {
       method: "POST",
     }),
-  getVisualTranscript: (id: number) =>
-    request<VisualTranscriptResult>(`/api/transcripts/${id}/visual`),
+  getVisualTranscript: (id: number, signal?: AbortSignal) =>
+    request<VisualTranscriptResult>(`/api/transcripts/${id}/visual`, { signal }),
   generateVisualTranscript: (id: number) =>
     request<VisualTranscriptResult>(`/api/transcripts/${id}/visual`, {
       method: "POST",
@@ -125,7 +128,7 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(body),
     }),
-  modelStatus: () =>
+  modelStatus: (signal?: AbortSignal) =>
     request<{
       state: "idle" | "loading" | "ready" | "error";
       model: string | null;
@@ -134,7 +137,7 @@ export const api = {
       ready_at: number | null;
       error: string | null;
       bytes_on_disk: number;
-    }>("/api/model-status"),
+    }>("/api/model-status", { signal }),
   preloadModel: () =>
     request<{ ok: boolean; already?: "loading" }>("/api/model-preload", { method: "POST" }),
   mediaStatus: () => request<{ configured: boolean }>("/api/media/status"),

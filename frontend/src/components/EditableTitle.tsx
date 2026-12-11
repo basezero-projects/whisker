@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 interface Props {
   value: string;
-  onSave: (next: string) => Promise<void> | void;
+  onSave: (next: string) => Promise<boolean | void> | boolean | void;
   placeholder?: string;
   className?: string;
 }
@@ -14,6 +14,8 @@ export function EditableTitle({ value, onSave, placeholder, className }: Props) 
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inFlightRef = useRef(false);
+  const skipBlurRef = useRef(false);
 
   useEffect(() => {
     if (!editing) setDraft(value);
@@ -21,6 +23,7 @@ export function EditableTitle({ value, onSave, placeholder, className }: Props) 
 
   useEffect(() => {
     if (!editing) return;
+    skipBlurRef.current = false;
     const el = inputRef.current;
     if (!el) return;
     el.focus();
@@ -36,22 +39,30 @@ export function EditableTitle({ value, onSave, placeholder, className }: Props) 
   }, [editing, draft]);
 
   const commit = async () => {
+    if (inFlightRef.current) return;
     const next = draft.trim();
     if (!next || next === value.trim()) {
       setEditing(false);
       setDraft(value);
       return;
     }
+    inFlightRef.current = true;
     setSaving(true);
     try {
-      await onSave(next);
-      setEditing(false);
+      const saved = await onSave(next);
+      if (saved !== false) {
+        setEditing(false);
+      }
+    } catch {
+      // Keep edit mode open so the user can retry or adjust the title.
     } finally {
+      inFlightRef.current = false;
       setSaving(false);
     }
   };
 
   const cancel = () => {
+    skipBlurRef.current = true;
     setDraft(value);
     setEditing(false);
   };
@@ -65,14 +76,21 @@ export function EditableTitle({ value, onSave, placeholder, className }: Props) 
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
-            commit();
+            skipBlurRef.current = true;
+            void commit();
           }
           if (e.key === "Escape") {
             e.preventDefault();
             cancel();
           }
         }}
-        onBlur={commit}
+        onBlur={() => {
+          if (skipBlurRef.current) {
+            skipBlurRef.current = false;
+            return;
+          }
+          void commit();
+        }}
         disabled={saving}
         rows={1}
         placeholder={placeholder}

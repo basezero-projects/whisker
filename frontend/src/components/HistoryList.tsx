@@ -8,6 +8,7 @@ import { RulesManagerDialog } from "./RulesManagerDialog";
 import { BulkActionBar } from "./BulkActionBar";
 import { SortMenu, type SortKey } from "./SortMenu";
 import { api } from "@/lib/api";
+import { parseUtcTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { SearchHit, TagWithCount, TranscriptRow } from "@/lib/types";
 
@@ -47,7 +48,7 @@ interface Props {
   onRefresh?: () => Promise<unknown> | unknown;
   filterRef?: React.MutableRefObject<HTMLInputElement | null>;
   className?: string;
-  // Multi-select (optional — when omitted, selection mode is disabled entirely)
+  // Multi-select (optional: when omitted, selection mode is disabled entirely)
   selectedIds?: Set<number>;
   onToggleSelect?: (
     id: number,
@@ -83,9 +84,13 @@ export function HistoryList({
   const [rulesOpen, setRulesOpen] = useState(false);
   const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
   const [searching, setSearching] = useState(false);
-  const [tagsExpanded, setTagsExpanded] = useState<boolean>(
-    () => localStorage.getItem("whisker:tag-filter-expanded") === "1"
-  );
+  const [tagsExpanded, setTagsExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("whisker:tag-filter-expanded") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [sortKey, setSortKey] = useState<SortKey>(() => readSort());
   const internalRef = useRef<HTMLInputElement | null>(null);
 
@@ -96,7 +101,11 @@ export function HistoryList({
   const toggleTagsExpanded = () => {
     setTagsExpanded((v) => {
       const next = !v;
-      localStorage.setItem("whisker:tag-filter-expanded", next ? "1" : "0");
+      try {
+        localStorage.setItem("whisker:tag-filter-expanded", next ? "1" : "0");
+      } catch {
+        // ignore
+      }
       return next;
     });
   };
@@ -122,7 +131,7 @@ export function HistoryList({
     return () => window.removeEventListener("whisker:tags-changed", onTagsChanged);
   }, []);
 
-  // Debounced full-text search — only kicks in for queries >= 3 chars.
+  // Debounced full-text search: only kicks in for queries >= 3 chars.
   useEffect(() => {
     const q = filter.trim();
     if (q.length < FTS_MIN) {
@@ -131,20 +140,26 @@ export function HistoryList({
       onActiveSearchQueryChange?.(null);
       return;
     }
+    const controller = new AbortController();
     setSearching(true);
     const h = window.setTimeout(async () => {
       try {
-        const hits = await api.searchTranscripts(q, 40);
+        const hits = await api.searchTranscripts(q, 40, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         setSearchHits(hits);
         onActiveSearchQueryChange?.(q);
       } catch {
+        if (controller.signal.aborted) return;
         setSearchHits(null);
         onActiveSearchQueryChange?.(null);
       } finally {
-        setSearching(false);
+        if (!controller.signal.aborted) setSearching(false);
       }
     }, FTS_DEBOUNCE_MS);
-    return () => window.clearTimeout(h);
+    return () => {
+      window.clearTimeout(h);
+      controller.abort();
+    };
   }, [filter, onActiveSearchQueryChange]);
 
   const toggleTag = (id: number) => {
@@ -182,8 +197,11 @@ export function HistoryList({
 
     // Stable sort using the matched array's existing order as the tiebreaker.
     const indexed = matched.map((r, i) => ({ r, i }));
-    const cmpDate = (a: TranscriptRow, b: TranscriptRow) =>
-      new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    const cmpDate = (a: TranscriptRow, b: TranscriptRow) => {
+      const at = parseUtcTime(a.created_at);
+      const bt = parseUtcTime(b.created_at);
+      return (Number.isFinite(bt) ? bt : 0) - (Number.isFinite(at) ? at : 0);
+    };
     const cmpDur = (a: TranscriptRow, b: TranscriptRow) => {
       const av = a.duration ?? -1;
       const bv = b.duration ?? -1;

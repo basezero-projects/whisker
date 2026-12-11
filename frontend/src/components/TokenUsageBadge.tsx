@@ -2,8 +2,6 @@ import { useCallback, useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { claudeApi, formatTokens, type ClaudeUsageSummary } from "@/lib/claude";
 
-const POLL_MS = 60_000;
-
 export function TokenUsageBadge() {
   const [summary, setSummary] = useState<ClaudeUsageSummary | null>(null);
   const [tooltip, setTooltip] = useState(false);
@@ -18,12 +16,10 @@ export function TokenUsageBadge() {
   }, []);
 
   useEffect(() => {
-    refresh();
-    const id = window.setInterval(refresh, POLL_MS);
-    const onChanged = () => refresh();
+    void refresh();
+    const onChanged = () => void refresh();
     window.addEventListener("whisker:claude-usage-changed", onChanged);
     return () => {
-      window.clearInterval(id);
       window.removeEventListener("whisker:claude-usage-changed", onChanged);
     };
   }, [refresh]);

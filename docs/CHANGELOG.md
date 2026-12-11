@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.2] - 2026-12-11
+
+### Fixed
+- **Reading mode crash and edit-switch data overwrite**: Fixed the React Rules of Hooks crash in `TranscriptView.tsx`, wrapped the app in an `ErrorBoundary`, keyed `EditView`/`AudioPlayer`/`PhaseIndicator` by transcript ID, and reset editing state when switching transcripts so edits can never overwrite another transcript.
+- **Broken textarea refs and unsanitized source links**: Wrapped `Textarea` in `React.forwardRef` so auto-resize and keyboard focus work in `UrlBar`, `EditView`, `AskClaudePanel`, and `MediaAskPanel`. Added `http`/`https` protocol checks before rendering `<a href>` source links and validated single-URL input in `UrlBar`.
+- **Background leaks, audio controls, and fetch races**: Fixed the permanent 1 Hz re-render leak in `ModelLoadBanner` and re-armed it on Settings "Download now"; removed the unconditional `getUserMedia` mic prompt and fixed reverting to "System default" in `AudioOutputPicker`; stabilized `AudioPlayer` callback refs and scrub cleanup; removed the 60s `TokenUsageBadge` poll and 15s idle `useTranscripts` poll; added `AbortController` guards to transcript selection, FTS search, visual polling, and Ask Claude; fixed `useStudioLibrary` impure state updaters and stuck loading states; fixed duplicate blur saves in `EditableTitle`; fixed naive-UTC `relativeTime` offsets; synced `TagPicker` and sidebar refreshes; guarded modal shortcuts, drawer focus, and `TitleBar` non-left drag clicks; and replaced `dangerouslySetInnerHTML` in `HistoryItem`.
+- **UI copy and bundle size**: Lazy-loaded `jsPDF` on PDF export and stubbed its unused HTML-rendering dependencies (`html2canvas`, `canvg`, `dompurify`), cutting the initial frontend JS bundle from 778 KB to 426 KB (126 KB gzip). Made API key storage hints OS-aware (macOS Keychain vs Windows encrypted storage) and cleaned remaining UI copy and dashes.
+
 ## [0.19.1] - 2026-12-11
 
 ### Security

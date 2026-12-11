@@ -14,8 +14,8 @@ const OPTIONS: Array<{ value: SortKey; label: string; short: string }> = [
   { value: "date-asc", label: "Oldest first", short: "Oldest" },
   { value: "duration-desc", label: "Duration (longest)", short: "Longest" },
   { value: "duration-asc", label: "Duration (shortest)", short: "Shortest" },
-  { value: "title-asc", label: "Title A–Z", short: "A–Z" },
-  { value: "title-desc", label: "Title Z–A", short: "Z–A" },
+  { value: "title-asc", label: "Title A-Z", short: "A-Z" },
+  { value: "title-desc", label: "Title Z-A", short: "Z-A" },
 ];
 
 interface Props {

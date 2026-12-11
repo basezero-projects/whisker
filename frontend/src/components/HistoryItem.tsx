@@ -18,19 +18,27 @@ interface Props {
   onSnippetClick?: (matchedText: string) => void;
 }
 
-// Renders a snippet that may contain <mark>…</mark> tags.
-// FTS5 snippet() only emits those two, so escape everything else and
-// convert just that pair to a styled span.
+// Renders an FTS5 snippet containing <mark>...</mark> tags without innerHTML.
 function renderSnippet(raw: string): React.ReactNode {
-  const escape = (s: string) =>
-    s
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-  const html = escape(raw)
-    .replace(/&lt;mark&gt;/g, '<mark class="bg-[var(--surface-active)] text-fg-brightest px-0.5 rounded-sm">')
-    .replace(/&lt;\/mark&gt;/g, "</mark>");
-  return <span className="text-[11px] text-fg-muted" dangerouslySetInnerHTML={{ __html: html }} />;
+  const parts = raw.split(/(<mark>[\s\S]*?<\/mark>)/gi);
+  return (
+    <span className="text-[11px] text-fg-muted">
+      {parts.map((part, i) => {
+        const match = /^<mark>([\s\S]*?)<\/mark>$/i.exec(part);
+        if (match) {
+          return (
+            <mark
+              key={i}
+              className="bg-[var(--surface-active)] text-fg-brightest px-0.5 rounded-sm"
+            >
+              {match[1]}
+            </mark>
+          );
+        }
+        return part ? <span key={i}>{part}</span> : null;
+      })}
+    </span>
+  );
 }
 
 function extractFirstMark(raw: string): string | null {

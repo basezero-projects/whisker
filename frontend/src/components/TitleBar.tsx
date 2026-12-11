@@ -2,20 +2,11 @@ import { AudioLines, Download, LoaderCircle, PanelLeft, Minus, Square, X, HelpCi
 import { QueueBadge } from "./QueueBadge";
 import { TokenUsageBadge } from "./TokenUsageBadge";
 import type { UpdaterHandle } from "@/hooks/useUpdater";
+import { getDesktopHost, postDesktopMessage } from "@/lib/desktopHost";
 import { isMac, modKey } from "@/lib/platform";
 
-// Avalonia host bridge. When hosted by Avalonia's NativeWebView, the runtime
-// injects `invokeCSharpAction(body)` to post messages to WebMessageReceived on
-// the .NET side for native window operations (drag, min/max/close). Outside
-// Avalonia (plain browser), the bridge is null and the buttons no-op cleanly.
-type AvaloniaHost = (body: string) => void;
-const avalonia: AvaloniaHost | null = (() => {
-  const fn = (window as unknown as { invokeCSharpAction?: AvaloniaHost })
-    .invokeCSharpAction;
-  return typeof fn === "function" ? fn : null;
-})();
 const postToHost = (action: string) => {
-  avalonia?.(JSON.stringify({ kind: "window", action }));
+  postDesktopMessage({ kind: "window", action });
 };
 
 interface Props {
@@ -40,16 +31,19 @@ export function TitleBar({
   studioActive,
   updater,
 }: Props) {
+  const inDesktopHost = updater?.inDesktopHost ?? getDesktopHost() !== null;
+
   // Window-control routing to the Avalonia host via WebMessageReceived.
   // On macOS, the native title bar handles drag and window buttons.
   const startDrag = (e: React.MouseEvent) => {
-    if (isMac) return;
+    if (isMac || !inDesktopHost) return;
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button")) return;
     postToHost("drag");
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
-    if (isMac) return;
+    if (isMac || !inDesktopHost) return;
     if ((e.target as HTMLElement).closest("button")) return;
     postToHost("toggle-maximize");
   };
@@ -166,7 +160,7 @@ export function TitleBar({
             <HelpCircle className="w-4 h-4" />
           </button>
 
-          {!isMac && (
+          {!isMac && inDesktopHost && (
             <>
               <button
                 type="button"

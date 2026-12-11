@@ -14,7 +14,9 @@ import {
 } from "@/lib/claude";
 
 const DEFAULT_INSTRUCTION_PLACEHOLDER =
-  "Summarize this in 3–5 bullets with timestamps — or ask anything else about the video.";
+  "Summarize this in 3 to 5 bullets with timestamps, or ask anything else about the video.";
+
+const FALLBACK_MODELS = Object.keys(MODEL_LABELS) as ClaudeModel[];
 
 interface Props {
   transcriptId: number;
@@ -33,47 +35,92 @@ export function AskClaudePanel({
   const [model, setModel] = useState<ClaudeModel>(
     status?.default_model || "claude-sonnet-4-6"
   );
+  const modelTouchedRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<ClaudeAskResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const transcriptIdRef = useRef(transcriptId);
+  transcriptIdRef.current = transcriptId;
 
   useEffect(() => {
     textareaRef.current?.focus();
   }, []);
 
   useEffect(() => {
+    if (status?.default_model && !modelTouchedRef.current) {
+      setModel(status.default_model);
+    }
+  }, [status?.default_model]);
+
+  useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
     setResult(null);
     setError(null);
   }, [transcriptId]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const notConfigured = status && !status.configured;
 
   const submit = async () => {
     if (loading) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqTranscriptId = transcriptId;
+
     setLoading(true);
     setError(null);
     try {
       const res = await claudeApi.ask(
-        transcriptId,
+        reqTranscriptId,
         instruction.trim() || null,
-        model
+        model,
+        controller.signal
       );
+      if (
+        controller.signal.aborted ||
+        abortRef.current !== controller ||
+        transcriptIdRef.current !== reqTranscriptId
+      ) {
+        return;
+      }
       setResult(res);
       onUsageChanged();
     } catch (e) {
+      if (
+        controller.signal.aborted ||
+        abortRef.current !== controller ||
+        transcriptIdRef.current !== reqTranscriptId
+      ) {
+        return;
+      }
       setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
+
+  const availableModels =
+    status?.models && status.models.length > 0 ? status.models : FALLBACK_MODELS;
 
   return (
     <div className="mt-3 bg-bg-elevated-2 border border-border-hairline rounded-[var(--radius-md)] overflow-hidden">
@@ -122,24 +169,27 @@ export function AskClaudePanel({
           </label>
           <select
             value={model}
-            onChange={(e) => setModel(e.target.value as ClaudeModel)}
+            onChange={(e) => {
+              modelTouchedRef.current = true;
+              setModel(e.target.value as ClaudeModel);
+            }}
             className="h-8 bg-bg-base border border-border-hairline rounded-md px-2 text-[12px] text-fg focus:outline-none focus:border-border-strong"
             disabled={loading || Boolean(notConfigured)}
           >
-            {(status?.models || ["claude-haiku-4-5"]).map((m) => (
+            {availableModels.map((m) => (
               <option key={m} value={m}>
-                {MODEL_LABELS[m as ClaudeModel]}
+                {MODEL_LABELS[m]}
               </option>
             ))}
           </select>
           <div className="flex-1" />
           <span className="text-[11px] text-fg-subtle">{modKey}Enter to send</span>
           <Button
-            onClick={submit}
+            onClick={() => void submit()}
             disabled={loading || Boolean(notConfigured)}
             className="h-8 px-3 bg-fg-brightest text-[#0a0a0a] hover:bg-fg-muted font-semibold"
           >
-            {loading ? "Thinking…" : "Send"}
+            {loading ? "Thinking..." : "Send"}
           </Button>
         </div>
 

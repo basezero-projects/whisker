@@ -63,7 +63,7 @@
 
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 
-  /* shadcn/ui compatibility shims — map shadcn token names to our monochrome palette */
+  /* shadcn/ui compatibility shims: map shadcn token names to the monochrome palette */
   --color-background: #181818;
   --color-foreground: #f5f5f5;
   --color-card: #1f1f1f;

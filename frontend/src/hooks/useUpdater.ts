@@ -1,4 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  getDesktopHost,
+  postDesktopMessage,
+  type DesktopWindow,
+} from "@/lib/desktopHost";
 
 export type UpdateStatus =
   | "idle"
@@ -31,10 +36,7 @@ export interface UpdaterHandle {
   dismissError: () => void;
 }
 
-type AvaloniaHost = (body: string) => void;
-
-interface DesktopWindow extends Window {
-  invokeCSharpAction?: AvaloniaHost;
+interface UpdaterDesktopWindow extends DesktopWindow {
   __whiskerUpdateState?: (state: UpdateState) => void;
 }
 
@@ -48,23 +50,17 @@ const DEFAULT_STATE: UpdateState = {
   error: null,
 };
 
-function getHost(): AvaloniaHost | null {
-  if (typeof window === "undefined") return null;
-  const fn = (window as DesktopWindow).invokeCSharpAction;
-  return typeof fn === "function" ? fn : null;
-}
-
 function sendUpdaterAction(action: "get-state" | "check" | "install" | "dismiss-error") {
-  getHost()?.(JSON.stringify({ kind: "updater", action }));
+  postDesktopMessage({ kind: "updater", action });
 }
 
 export function useUpdater(): UpdaterHandle {
-  const [inDesktopHost] = useState(() => getHost() !== null);
+  const [inDesktopHost] = useState(() => getDesktopHost() !== null);
   const [state, setState] = useState<UpdateState>(DEFAULT_STATE);
 
   useEffect(() => {
     if (!inDesktopHost) return;
-    const win = window as DesktopWindow;
+    const win = window as UpdaterDesktopWindow;
     win.__whiskerUpdateState = (next: UpdateState) => {
       setState(next);
     };
@@ -89,12 +85,15 @@ export function useUpdater(): UpdaterHandle {
     sendUpdaterAction("dismiss-error");
   }, [inDesktopHost]);
 
-  return {
-    inDesktopHost,
-    supported: inDesktopHost && state.status !== "unsupported",
-    state,
-    checkForUpdates,
-    installNow,
-    dismissError,
-  };
+  return useMemo(
+    () => ({
+      inDesktopHost,
+      supported: inDesktopHost && state.status !== "unsupported",
+      state,
+      checkForUpdates,
+      installNow,
+      dismissError,
+    }),
+    [inDesktopHost, state, checkForUpdates, installNow, dismissError]
+  );
 }

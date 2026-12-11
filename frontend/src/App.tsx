@@ -137,13 +137,13 @@ export default function App() {
   );
 
   const handleSubmit = useCallback(
-    async (urls: string[]) => {
+    async (urls: string[]): Promise<boolean> => {
       try {
         // If a single pasted URL looks like a playlist/channel, intercept
         // and show the playlist import flow instead of queueing as one item.
         if (urls.length === 1 && looksLikePlaylist(urls[0])) {
           setPlaylistUrl(urls[0]);
-          return;
+          return true;
         }
 
         let lastId: number | null = null;
@@ -154,8 +154,8 @@ export default function App() {
         for (const url of urls) {
           const res = await api.createTranscription(url, false, visualMode);
           if ("duplicate" in res && res.duplicate) {
-            // Single-URL submit → show a modal for user to pick.
-            // Batch submit → collect, toast summary, default is skip.
+            // Single-URL submit shows a modal for user to pick.
+            // Batch submit collects duplicates, toasts summary, and skips them.
             dupes.push(res as Transcript);
             skipped += 1;
           } else {
@@ -170,18 +170,20 @@ export default function App() {
           if (queued > 1) toast.success(`Queued ${queued} transcriptions`);
           if (skipped > 0)
             toast.info(
-              `${skipped} already in your library — skipped (right-click to re-transcribe individually)`
+              `${skipped} already in your library, skipped (open one to re-transcribe)`
             );
           if (lastId !== null) selectTranscript(lastId);
           // For batch dupes, still surface the first one so the user can open it.
           if (lastId === null && dupes.length > 0) selectTranscript(dupes[0].id);
         }
         await refresh();
+        return true;
       } catch (e) {
         toast.error(`Failed: ${(e as Error).message}`);
+        return false;
       }
     },
-    [refresh, visualMode]
+    [refresh, visualMode, selectTranscript]
   );
 
   const handleDupOpen = useCallback(() => {
@@ -321,12 +323,12 @@ export default function App() {
         const text = (await navigator.clipboard.readText()).trim();
         if (!text || !URL_PASTE_PATTERN.test(text)) return;
         e.preventDefault();
-        toast.success("Pasted URL — queuing transcription");
+        toast.success("Pasted URL, queuing transcription");
         // handleSubmit leaves Studio itself when it opens a transcript, so a
         // cancelled dialog or a failed submit keeps the person in Studio.
         await handleSubmit([text]);
       } catch {
-        // clipboard read can fail (permission / no content) — silently ignore
+        // clipboard read can fail (permission / no content): silently ignore
       }
     },
     { allowInInput: false }
@@ -373,7 +375,10 @@ export default function App() {
     setReadingMode((v) => !v);
   }, { allowInInput: true });
 
+  const hasOpenDialog = () => Boolean(document.querySelector('[role="dialog"]'));
+
   useKeyboardShortcut("escape", () => {
+    if (hasOpenDialog()) return;
     if (selectedIds.size > 0) {
       clearSelection();
       return;
@@ -385,6 +390,7 @@ export default function App() {
   }, { allowInInput: true });
 
   const listNav = (dir: 1 | -1) => {
+    if (hasOpenDialog()) return;
     const idx = rows.findIndex((r) => r.id === selectedId);
     if (rows.length === 0) return;
     const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, idx + dir));
@@ -398,11 +404,15 @@ export default function App() {
 
   useEffect(() => {
     if (narrow) {
-      // nothing — drawer stays closed by default
+      // drawer stays closed by default
     } else {
       closeDrawer();
     }
   }, [narrow, closeDrawer]);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([refresh(), refreshSelected()]);
+  }, [refresh, refreshSelected]);
 
   const header = (
     <>
@@ -438,10 +448,7 @@ export default function App() {
       onContextCopy={handleContextCopy}
       onSnippetClick={handleSnippetClick}
       onActiveSearchQueryChange={handleActiveSearchQueryChange}
-      onRefresh={async () => {
-        await refresh();
-        await refreshSelected();
-      }}
+      onRefresh={refreshAll}
       filterRef={filterRef}
       className="h-full"
       selectedIds={selectedIds}
@@ -461,7 +468,7 @@ export default function App() {
   ) : (
     <Detail
       row={selected}
-      onRefresh={refreshSelected}
+      onRefresh={refreshAll}
       readingMode={readingMode}
       onExitReadingMode={() => setReadingMode(false)}
       searchSeek={searchSeek}
@@ -498,6 +505,12 @@ export default function App() {
           onDelete={handleDelete}
           onContextCopy={handleContextCopy}
           onSnippetClick={handleSnippetClick}
+          onActiveSearchQueryChange={handleActiveSearchQueryChange}
+          onRefresh={refreshAll}
+          filterRef={filterRef}
+          selectedIds={selectedIds}
+          onToggleSelect={handleToggleSelect}
+          onClearSelection={clearSelection}
           onDeleteTranscripts={handleDeleteTranscripts}
         />
       )}

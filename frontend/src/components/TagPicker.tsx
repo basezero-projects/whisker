@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { Tag, TagWithCount } from "@/lib/types";
 import { TagPill } from "./TagPill";
@@ -18,7 +19,12 @@ export function TagPicker({ transcriptId, tags, onChanged }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    api.listTags().then(setAllTags).catch(() => {});
+    const load = () => {
+      api.listTags().then(setAllTags).catch(() => {});
+    };
+    load();
+    window.addEventListener("whisker:tags-changed", load);
+    return () => window.removeEventListener("whisker:tags-changed", load);
   }, []);
 
   useEffect(() => {
@@ -37,28 +43,35 @@ export function TagPicker({ transcriptId, tags, onChanged }: Props) {
     .filter((t) => !q || t.name.toLowerCase().includes(q));
   const exactMatch = allTags.find((t) => t.name.toLowerCase() === q);
 
-  const setTags = async (nextIds: number[]) => {
+  const setTags = async (nextIds: number[]): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true);
     try {
       await api.setTranscriptTags(transcriptId, nextIds);
       onChanged();
+      return true;
+    } catch (e) {
+      toast.error(`Couldn't update tags: ${(e as Error).message}`);
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
   const add = async (tagId: number) => {
-    if (assignedIds.has(tagId)) return;
-    await setTags([...Array.from(assignedIds), tagId]);
-    setQuery("");
+    if (busy || assignedIds.has(tagId)) return;
+    const ok = await setTags([...Array.from(assignedIds), tagId]);
+    if (ok) setQuery("");
   };
 
   const remove = async (tagId: number) => {
+    if (busy) return;
     const next = Array.from(assignedIds).filter((id) => id !== tagId);
     await setTags(next);
   };
 
   const createAndAdd = async () => {
+    if (busy) return;
     const name = query.trim();
     if (!name) return;
     setBusy(true);
@@ -72,6 +85,8 @@ export function TagPicker({ transcriptId, tags, onChanged }: Props) {
       ]);
       setQuery("");
       onChanged();
+    } catch (e) {
+      toast.error(`Couldn't create tag: ${(e as Error).message}`);
     } finally {
       setBusy(false);
     }
@@ -83,7 +98,7 @@ export function TagPicker({ transcriptId, tags, onChanged }: Props) {
         <TagPill
           key={t.id}
           name={t.name}
-          onRemove={busy ? undefined : () => remove(t.id)}
+          onRemove={busy ? undefined : () => void remove(t.id)}
         />
       ))}
       <button
@@ -104,18 +119,19 @@ export function TagPicker({ transcriptId, tags, onChanged }: Props) {
             onKeyDown={(e) => {
               if (e.key === "Enter" && query.trim()) {
                 e.preventDefault();
-                if (exactMatch) add(exactMatch.id);
-                else createAndAdd();
+                if (busy) return;
+                if (exactMatch) void add(exactMatch.id);
+                else void createAndAdd();
               }
               if (e.key === "Escape") setOpen(false);
             }}
-            placeholder="Search or create…"
+            placeholder="Search or create..."
             className="w-full bg-bg-base border-0 border-b border-border-hairline px-3 py-2.5 text-[12px] text-fg placeholder:text-fg-subtle focus:outline-none"
           />
           <div className="max-h-[220px] overflow-y-auto py-1">
             {suggestions.length === 0 && query.trim() && !exactMatch && (
               <button
-                onClick={createAndAdd}
+                onClick={() => void createAndAdd()}
                 disabled={busy}
                 className="w-full text-left px-3 py-2 text-[12px] text-fg hover:bg-[var(--surface-hover)] flex items-center gap-1.5"
               >
@@ -126,7 +142,7 @@ export function TagPicker({ transcriptId, tags, onChanged }: Props) {
             {suggestions.map((t) => (
               <button
                 key={t.id}
-                onClick={() => add(t.id)}
+                onClick={() => void add(t.id)}
                 disabled={busy}
                 className="w-full text-left px-3 py-2 text-[12px] text-fg hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2"
               >

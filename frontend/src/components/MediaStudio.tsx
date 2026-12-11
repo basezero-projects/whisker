@@ -28,6 +28,7 @@ import { useStudioLibrary } from "@/hooks/useStudioLibrary";
 import { publishMediaKeyStatus, useMediaKeyStatus } from "@/hooks/useMediaKeyStatus";
 import { api } from "@/lib/api";
 import { fmtTime } from "@/lib/format";
+import { keyStorageLabel, localDeviceLabel } from "@/lib/platform";
 import {
   studioApi,
   type StudioMode,
@@ -278,7 +279,7 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
       return;
     }
     if (configured === false && !keyForRequest) {
-      setAskError("Enter your Gemini API key. Whisker will save it securely on this PC.");
+      setAskError(`Enter your Gemini API key. Whisker will save it securely on ${localDeviceLabel}.`);
       return;
     }
     const controller = new AbortController();
@@ -359,13 +360,18 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
 
   const startTranscription = async () => {
     if (!session || transcribing) return;
+    if (session.source_type === "file" && library.localMediaAvailable !== true) return;
     setTranscribing(true);
     try {
       const result = session.source_type === "file"
         ? await api.transcribeStudioSession(session.id)
         : await api.createTranscription(session.source_url || "");
       onTranscriptCreated(result.id);
-      toast.success("Transcription queued");
+      if ("duplicate" in result && result.duplicate) {
+        toast.info("Already in your library");
+      } else {
+        toast.success("Transcription queued");
+      }
     } catch (caught) {
       toast.error(`Could not start transcription: ${(caught as Error).message}`);
     } finally {
@@ -542,7 +548,12 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
                   <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-fg-subtle">Now studying</p>
                   <h1 className="mt-1 truncate text-[16px] font-semibold text-fg">{session.title}</h1>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => void startTranscription()} disabled={transcribing}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void startTranscription()}
+                  disabled={transcribing || (session.source_type === "file" && library.localMediaAvailable !== true)}
+                >
                   {transcribing ? <LoaderCircle className="animate-spin" /> : <Subtitles />}
                   Transcribe locally
                 </Button>
@@ -633,7 +644,7 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
 
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-hairline bg-bg-elevated px-3 py-2.5">
                 <span className="font-mono text-[12px] tabular-nums text-fg">{fmtTime(currentTime)}</span>
-                <Button variant="outline" size="sm" onClick={explainMoment} disabled={asking}>
+                <Button variant="outline" size="sm" onClick={explainMoment} disabled={asking || configured === null}>
                   <Lightbulb /> Explain this moment
                 </Button>
                 {session.source_type === "youtube" && !youtubeReady && (
@@ -773,12 +784,12 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
                       value={apiKey}
                       onChange={(event) => setApiKey(event.target.value)}
                       autoComplete="off"
-                      placeholder="Saved securely on this PC"
+                      placeholder={`Saved securely on ${localDeviceLabel}`}
                       disabled={asking}
                       className="h-8 border-border-hairline bg-bg-base font-mono text-[11px]"
                     />
                     <p className="text-[10px] leading-relaxed text-fg-subtle">
-                      Enter it once. Whisker stores it in Windows encrypted storage for future media questions.
+                      Enter it once. Whisker stores it in {keyStorageLabel} for future media questions.
                     </p>
                   </div>
                 )}
@@ -807,12 +818,12 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
                   />
                   <div className="flex flex-wrap items-center gap-2">
                     {library.turns.some((turn) => turn.role === "assistant") && (
-                      <Button variant="outline" size="sm" onClick={makeSimpler} disabled={asking}>
+                      <Button variant="outline" size="sm" onClick={makeSimpler} disabled={asking || configured === null}>
                         Simpler
                       </Button>
                     )}
                     {session.mode === "music" && library.turns.some((turn) => turn.role === "assistant") && (
-                      <Button variant="outline" size="sm" onClick={makeSunoPrompt} disabled={asking}>
+                      <Button variant="outline" size="sm" onClick={makeSunoPrompt} disabled={asking || configured === null}>
                         <WandSparkles /> Make a Suno prompt
                       </Button>
                     )}
@@ -828,7 +839,7 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
                     <div className="flex-1" />
                     <Button
                       onClick={submitModeQuestion}
-                      disabled={asking || (session.mode === "ask" && !question.trim())}
+                      disabled={asking || configured === null || (session.mode === "ask" && !question.trim())}
                       className="bg-fg-brightest font-semibold text-[#0a0a0a] hover:bg-fg-muted"
                     >
                       {asking ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
@@ -861,11 +872,18 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() => void library.addNote({
-                          body: sunoDraft,
-                          label: "Suno prompt",
-                          seconds: currentTime,
-                        }).then(() => toast.success("Suno prompt saved to notes"))}
+                        onClick={async () => {
+                          try {
+                            await library.addNote({
+                              body: sunoDraft,
+                              label: "Suno prompt",
+                              seconds: currentTime,
+                            });
+                            toast.success("Suno prompt saved to notes");
+                          } catch (caught) {
+                            toast.error(`Could not save note: ${(caught as Error).message}`);
+                          }
+                        }}
                       >
                         <Check /> Save as note
                       </Button>
@@ -873,9 +891,13 @@ export function MediaStudio({ onTranscriptCreated }: Props) {
                         variant="outline"
                         size="sm"
                         onClick={async () => {
-                          await navigator.clipboard.writeText(sunoDraft);
-                          setSunoCopied(true);
-                          setTimeout(() => setSunoCopied(false), 1500);
+                          try {
+                            await navigator.clipboard.writeText(sunoDraft);
+                            setSunoCopied(true);
+                            setTimeout(() => setSunoCopied(false), 1500);
+                          } catch (caught) {
+                            toast.error(`Copy failed: ${(caught as Error).message}`);
+                          }
                         }}
                       >
                         {sunoCopied ? <Check /> : <Clipboard />}

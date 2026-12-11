@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 export interface ShortcutHandler {
   (e: KeyboardEvent): void;
@@ -47,14 +47,16 @@ export function useKeyboardShortcut(
   options: ShortcutOptions = {}
 ): void {
   const { enabled = true, allowInInput = false } = options;
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
 
   useEffect(() => {
     if (!enabled) return;
     const onKey = (e: KeyboardEvent) => {
       if (!allowInInput && isInputFocused()) return;
-      if (matches(e, combo)) handler(e);
+      if (matches(e, combo)) handlerRef.current(e);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [combo, handler, enabled, allowInInput]);
+  }, [combo, enabled, allowInInput]);
 }

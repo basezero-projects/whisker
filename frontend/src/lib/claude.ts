@@ -43,10 +43,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const claudeApi = {
   status: () => request<ClaudeStatus>("/api/claude/status"),
   usage: () => request<ClaudeUsageSummary>("/api/claude/usage"),
-  ask: (id: number, instruction: string | null, model: ClaudeModel | null) =>
+  ask: (
+    id: number,
+    instruction: string | null,
+    model: ClaudeModel | null,
+    signal?: AbortSignal
+  ) =>
     request<ClaudeAskResponse>(`/api/transcripts/${id}/ask`, {
       method: "POST",
       body: JSON.stringify({ instruction, model }),
+      signal,
     }),
 };
 

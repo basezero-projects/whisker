@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { fmtTime } from "@/lib/format";
+import { keyStorageLabel, localDeviceLabel, modKey } from "@/lib/platform";
 import { publishMediaKeyStatus, useMediaKeyStatus } from "@/hooks/useMediaKeyStatus";
 import type { MediaAskResult } from "@/lib/types";
 
@@ -135,7 +136,7 @@ export function MediaAskPanel({
       return;
     }
     if (configured === false && !keyForRequest) {
-      setError("Enter your Gemini API key. Whisker will save it securely on this PC.");
+      setError(`Enter your Gemini API key. Whisker will save it securely on ${localDeviceLabel}.`);
       return;
     }
 
@@ -337,12 +338,12 @@ export function MediaAskPanel({
               onKeyDown={handleKeyDown}
               autoComplete="off"
               spellCheck={false}
-              placeholder="Saved securely on this PC"
+              placeholder={`Saved securely on ${localDeviceLabel}`}
               className="h-9 border-border-hairline bg-bg-base font-mono text-[12px]"
               disabled={loading}
             />
             <p className="text-[11px] leading-relaxed text-fg-subtle">
-              Enter it once. Whisker stores it in Windows encrypted storage and uses it for future media questions.
+              Enter it once. Whisker stores it in {keyStorageLabel} and uses it for future media questions.
             </p>
           </div>
         )}
@@ -366,7 +367,7 @@ export function MediaAskPanel({
         </div>
 
         <div className="flex items-center justify-between gap-3">
-          <span className="text-[11px] text-fg-subtle">Ctrl or Command + Enter to send</span>
+          <span className="text-[11px] text-fg-subtle">{modKey}Enter to send</span>
           <Button
             onClick={() => void submit()}
             disabled={

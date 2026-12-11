@@ -13,9 +13,23 @@ import { AudioPlayer } from "./AudioPlayer";
 import { EditableTitle } from "./EditableTitle";
 import { api } from "@/lib/api";
 import { claudeApi, type ClaudeStatus } from "@/lib/claude";
-import { fmtTime, toMarkdown, toPdf, toSrt, toTimestampedText, toVtt } from "@/lib/format";
+import { fmtTime, toMarkdown, toSrt, toTimestampedText, toVtt } from "@/lib/format";
 import { useKeyboardShortcut } from "@/hooks/useKeyboard";
 import type { Transcript, VisualTranscriptExport, VisualTranscriptResult } from "@/lib/types";
+
+const MAX_VISUAL_POLL_ERRORS = 5;
+
+function safeHttpUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 interface Props {
   row: Transcript | null;
@@ -64,6 +78,7 @@ export function Detail({
   }, []);
 
   useEffect(() => {
+    setEditing(false);
     setAskOpen(false);
     setMediaAskOpen(false);
     setCurrentTime(0);
@@ -83,29 +98,29 @@ export function Detail({
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setVisualLoading(true);
-    api.getVisualTranscript(transcriptId)
+    api.getVisualTranscript(transcriptId, controller.signal)
       .then((result) => {
-        if (cancelled || activeTranscriptIdRef.current !== transcriptId) return;
+        if (controller.signal.aborted || activeTranscriptIdRef.current !== transcriptId) return;
         setVisual(result);
         setVisualTranscriptId(transcriptId);
         setVisualRequestError(null);
         setVisualRequestErrorTranscriptId(null);
       })
       .catch((error: Error) => {
-        if (cancelled || activeTranscriptIdRef.current !== transcriptId) return;
+        if (controller.signal.aborted || activeTranscriptIdRef.current !== transcriptId) return;
         setVisualRequestError(error.message);
         setVisualRequestErrorTranscriptId(transcriptId);
       })
       .finally(() => {
-        if (!cancelled && activeTranscriptIdRef.current === transcriptId) {
+        if (!controller.signal.aborted && activeTranscriptIdRef.current === transcriptId) {
           setVisualLoading(false);
         }
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [row?.id, row?.status]);
 
@@ -114,11 +129,17 @@ export function Detail({
     const transcriptId = row.id;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let activeController: AbortController | null = null;
+    let failures = 0;
 
     const poll = async () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
       try {
-        const result = await api.getVisualTranscript(transcriptId);
-        if (cancelled || activeTranscriptIdRef.current !== transcriptId) return;
+        const result = await api.getVisualTranscript(transcriptId, controller.signal);
+        if (cancelled || controller.signal.aborted || activeTranscriptIdRef.current !== transcriptId) return;
+        failures = 0;
         setVisual(result);
         setVisualTranscriptId(transcriptId);
         setVisualRequestError(null);
@@ -127,16 +148,21 @@ export function Detail({
           timer = setTimeout(poll, 1500);
         }
       } catch (error) {
-        if (cancelled || activeTranscriptIdRef.current !== transcriptId) return;
+        if (cancelled || controller.signal.aborted || activeTranscriptIdRef.current !== transcriptId) return;
+        failures += 1;
         setVisualRequestError((error as Error).message);
         setVisualRequestErrorTranscriptId(transcriptId);
-        timer = setTimeout(poll, 3000);
+        if (failures < MAX_VISUAL_POLL_ERRORS) {
+          const delay = Math.min(15000, 3000 * 2 ** (failures - 1));
+          timer = setTimeout(poll, delay);
+        }
       }
     };
 
     timer = setTimeout(poll, 1200);
     return () => {
       cancelled = true;
+      activeController?.abort();
       if (timer) clearTimeout(timer);
     };
   }, [row?.id, scopedVisual?.status]);
@@ -196,8 +222,8 @@ export function Detail({
   }, []);
 
   const handleCopy = useCallback(
-    async (variant: CopyVariant = "plain") => {
-      if (!row || row.status !== "done") return;
+    async (variant: CopyVariant = "plain"): Promise<boolean> => {
+      if (!row || row.status !== "done") return false;
       let payload = "";
       switch (variant) {
         case "plain":
@@ -218,8 +244,14 @@ export function Detail({
           );
           break;
       }
-      await navigator.clipboard.writeText(payload);
-      // Intentionally no toast — DetailToolbar shows an inline "Copied" checkmark.
+      try {
+        await navigator.clipboard.writeText(payload);
+        // Intentionally no toast: DetailToolbar shows an inline "Copied" checkmark.
+        return true;
+      } catch (e) {
+        toast.error(`Copy failed: ${(e as Error).message}`);
+        return false;
+      }
     },
     [row]
   );
@@ -388,10 +420,12 @@ export function Detail({
             {row.title || row.url}
           </h2>
         </header>
-        <PhaseIndicator phase={row.phase} />
+        <PhaseIndicator key={row.id} phase={row.phase} />
       </section>
     );
   }
+
+  const safeSourceUrl = safeHttpUrl(row.url);
 
   if (row.status === "error") {
     return (
@@ -400,21 +434,31 @@ export function Detail({
           {row.title || row.url}
         </h2>
         <div className="text-[12px] text-fg-muted break-all">
-          <a
-            href={row.url}
-            target="_blank"
-            rel="noreferrer"
-            className="hover:text-fg"
-          >
-            {row.url}
-          </a>
+          {safeSourceUrl ? (
+            <a
+              href={safeSourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-fg"
+            >
+              {row.url}
+            </a>
+          ) : (
+            <span className="inline-block rounded bg-bg-elevated-2 px-1.5 py-0.5 font-mono text-[11px] text-fg-muted">
+              {row.url}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
             onClick={async () => {
-              await api.retranscribe(row.id);
-              await onRefresh();
+              try {
+                await api.retranscribe(row.id);
+                await onRefresh();
+              } catch (e) {
+                toast.error(`Re-transcribe failed: ${(e as Error).message}`);
+              }
             }}
             className="bg-bg-elevated-2 border-border-hairline text-fg"
           >
@@ -423,8 +467,12 @@ export function Detail({
           <Button
             variant="outline"
             onClick={async () => {
-              await navigator.clipboard.writeText(row.error || "");
-              toast.success("Error copied");
+              try {
+                await navigator.clipboard.writeText(row.error || "");
+                toast.success("Error copied");
+              } catch (e) {
+                toast.error(`Copy failed: ${(e as Error).message}`);
+              }
             }}
             className="bg-bg-elevated-2 border-border-hairline text-fg"
           >
@@ -446,46 +494,61 @@ export function Detail({
     );
   }
 
-  const handleDownload = (format: "txt" | "srt" | "vtt" | "pdf") => {
+  const handleDownload = async (format: "txt" | "srt" | "vtt" | "pdf") => {
     const safeName = (row.title || "transcript").replace(/[^\w\-]+/g, "_");
-    let blob: Blob;
-    if (format === "txt") {
-      blob = new Blob([row.text || ""], { type: "text/plain" });
-    } else if (format === "srt") {
-      blob = new Blob([toSrt(row.segments || [])], { type: "application/x-subrip" });
-    } else if (format === "vtt") {
-      blob = new Blob([toVtt(row.segments || [])], { type: "text/vtt" });
-    } else {
-      // pdf
-      blob = toPdf(row.title || row.url, row.url, row.text, row.segments);
+    try {
+      let blob: Blob;
+      if (format === "txt") {
+        blob = new Blob([row.text || ""], { type: "text/plain" });
+      } else if (format === "srt") {
+        blob = new Blob([toSrt(row.segments || [])], { type: "application/x-subrip" });
+      } else if (format === "vtt") {
+        blob = new Blob([toVtt(row.segments || [])], { type: "text/vtt" });
+      } else {
+        const { toPdf } = await import("@/lib/pdf");
+        blob = toPdf(row.title || row.url, row.url, row.text, row.segments);
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = `${safeName}.${format}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    } catch (e) {
+      toast.error(`Download failed: ${(e as Error).message}`);
     }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${safeName}.${format}`;
-    a.click();
-    URL.revokeObjectURL(a.href);
   };
 
   const handleRetranscribe = async () => {
     if (!confirm("Re-run transcription? This will clear the current transcript.")) return;
-    await api.retranscribe(row.id);
-    await onRefresh();
+    try {
+      await api.retranscribe(row.id);
+      await onRefresh();
+    } catch (e) {
+      toast.error(`Re-transcribe failed: ${(e as Error).message}`);
+    }
   };
 
   const handleSave = async (text: string) => {
-    await api.updateText(row.id, text);
-    toast.success("Edit saved");
-    setEditing(false);
-    await onRefresh();
+    try {
+      await api.updateText(row.id, text);
+      toast.success("Edit saved");
+      setEditing(false);
+      await onRefresh();
+    } catch (e) {
+      toast.error(`Save failed: ${(e as Error).message}`);
+    }
   };
 
-  const handleRename = async (title: string) => {
+  const handleRename = async (title: string): Promise<boolean> => {
     try {
       await api.updateTitle(row.id, title);
       await onRefresh();
       toast.success("Title updated");
+      return true;
     } catch (e) {
       toast.error(`Rename failed: ${(e as Error).message}`);
+      return false;
     }
   };
 
@@ -529,16 +592,25 @@ export function Detail({
         />
         <div className="flex items-center gap-2 text-[12px] text-fg-muted">
           {row.duration != null && <span className="font-mono">{fmtTime(row.duration)}</span>}
-          <span>·</span>
-          <a
-            href={row.url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-fg-muted hover:text-fg"
-          >
-            source
-            <ExternalLink className="w-3 h-3" />
-          </a>
+          {row.duration != null && <span>·</span>}
+          {safeSourceUrl ? (
+            <a
+              href={safeSourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-fg-muted hover:text-fg"
+            >
+              source
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          ) : (
+            <span
+              className="inline-flex max-w-[320px] items-center truncate rounded border border-border-hairline bg-bg-elevated-2 px-1.5 py-0.5 font-mono text-[11px] text-fg-muted"
+              title={row.url}
+            >
+              {row.url}
+            </span>
+          )}
         </div>
         <TagPicker
           transcriptId={row.id}
@@ -647,6 +719,7 @@ export function Detail({
         {!editing && row.audio_path && (
           <div className="mb-3">
             <AudioPlayer
+              key={row.id}
               src={`/api/transcripts/${row.id}/audio`}
               audioRef={audioRef}
               onTimeUpdate={setCurrentTime}
@@ -655,6 +728,7 @@ export function Detail({
         )}
         {editing ? (
           <EditView
+            key={row.id}
             initial={row.text || ""}
             onSave={handleSave}
             onCancel={() => setEditing(false)}

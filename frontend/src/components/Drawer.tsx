@@ -1,4 +1,4 @@
-import { Sheet, SheetContent } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { HistoryList } from "./HistoryList";
 import type { TranscriptRow } from "@/lib/types";
 
@@ -11,6 +11,16 @@ interface Props {
   onDelete: (id: number) => void;
   onContextCopy?: (id: number) => void;
   onSnippetClick?: (id: number, matchedText: string) => void;
+  onActiveSearchQueryChange?: (q: string | null) => void;
+  onRefresh?: () => Promise<unknown> | unknown;
+  filterRef?: React.MutableRefObject<HTMLInputElement | null>;
+  selectedIds?: Set<number>;
+  onToggleSelect?: (
+    id: number,
+    opts: { shift: boolean; mod: boolean },
+    visibleOrderedIds: number[]
+  ) => void;
+  onClearSelection?: () => void;
   onDeleteTranscripts: (
     ids: number[],
     options?: { clearAll?: boolean }
@@ -26,14 +36,22 @@ export function Drawer({
   onDelete,
   onContextCopy,
   onSnippetClick,
+  onActiveSearchQueryChange,
+  onRefresh,
+  filterRef,
+  selectedIds,
+  onToggleSelect,
+  onClearSelection,
   onDeleteTranscripts,
 }: Props) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="left"
+        aria-describedby={undefined}
         className="w-[85vw] max-w-[360px] bg-bg-base border-r border-border-hairline p-4"
       >
+        <SheetTitle className="sr-only">History</SheetTitle>
         <HistoryList
           rows={rows}
           selectedId={selectedId}
@@ -44,6 +62,12 @@ export function Drawer({
           onDelete={onDelete}
           onDeleteTranscripts={onDeleteTranscripts}
           onContextCopy={onContextCopy}
+          onActiveSearchQueryChange={onActiveSearchQueryChange}
+          onRefresh={onRefresh}
+          filterRef={filterRef}
+          selectedIds={selectedIds}
+          onToggleSelect={onToggleSelect}
+          onClearSelection={onClearSelection}
           onSnippetClick={
             onSnippetClick
               ? (id, text) => {

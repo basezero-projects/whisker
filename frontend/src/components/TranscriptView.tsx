@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
@@ -115,6 +115,8 @@ function splitByActiveWord(
   return out.filter((c) => c.text.length > 0);
 }
 
+const EMPTY_IMAGES: VisualTranscriptImage[] = [];
+
 export function TranscriptView({
   segments,
   text,
@@ -122,11 +124,40 @@ export function TranscriptView({
   currentTime,
   readingMode = false,
   highlightQuery,
-  visualImages = [],
+  visualImages = EMPTY_IMAGES,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const activeRowRef = useRef<HTMLDivElement>(null);
   const lastAutoScrollIdxRef = useRef<number>(-1);
+
+  const imagesBySegment = useMemo(() => {
+    const map = new Map<number, VisualTranscriptImage[]>();
+    for (const image of visualImages) {
+      const bucket = map.get(image.segment_index);
+      if (bucket) bucket.push(image);
+      else map.set(image.segment_index, [image]);
+    }
+    return map;
+  }, [visualImages]);
+
+  const activeIdx =
+    !readingMode && segments && segments.length > 0 && currentTime != null
+      ? segments.findIndex((s) => currentTime >= s.start && currentTime < s.end)
+      : -1;
+
+  useEffect(() => {
+    lastAutoScrollIdxRef.current = -1;
+  }, [segments, readingMode]);
+
+  useEffect(() => {
+    if (readingMode || !segments || segments.length === 0) return;
+    if (activeIdx < 0) return;
+    if (activeIdx === lastAutoScrollIdxRef.current) return;
+    lastAutoScrollIdxRef.current = activeIdx;
+    const el = activeRowRef.current;
+    if (!el) return;
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [activeIdx, readingMode, segments]);
 
   const queryStr =
     !readingMode && highlightQuery ? highlightQuery.trim() : "";
@@ -177,7 +208,7 @@ export function TranscriptView({
     return (
       <div className="text-[16px] leading-[1.8] text-fg space-y-4">
         {segments.map((s, i) => {
-          const images = visualImages.filter((image) => image.segment_index === i);
+          const images = imagesBySegment.get(i) ?? EMPTY_IMAGES;
           return (
             <div key={i} className="space-y-3">
               <p className="m-0">{s.text}</p>
@@ -196,20 +227,6 @@ export function TranscriptView({
     void el.offsetWidth;
     el.classList.add("segment-flash");
   };
-
-  const activeIdx =
-    currentTime != null
-      ? segments.findIndex((s) => currentTime >= s.start && currentTime < s.end)
-      : -1;
-
-  useEffect(() => {
-    if (activeIdx < 0) return;
-    if (activeIdx === lastAutoScrollIdxRef.current) return;
-    lastAutoScrollIdxRef.current = activeIdx;
-    const el = activeRowRef.current;
-    if (!el) return;
-    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [activeIdx]);
 
   const renderSegmentText = (s: Segment, active: boolean) => {
     // Match-query pre-pass, then interleave active-word highlight within non-match chunks
@@ -274,7 +291,7 @@ export function TranscriptView({
     >
       {segments.map((s, i) => {
         const active = i === activeIdx;
-        const images = visualImages.filter((image) => image.segment_index === i);
+        const images = imagesBySegment.get(i) ?? EMPTY_IMAGES;
         return (
           <div
             key={i}

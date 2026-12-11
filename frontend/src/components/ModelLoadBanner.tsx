@@ -4,75 +4,97 @@ import { cn } from "@/lib/utils";
 
 type Status = Awaited<ReturnType<typeof api.modelStatus>>;
 
+const STATUS_TIMEOUT_MS = 4000;
+const POLL_INTERVAL_MS = 2000;
+
 /**
  * Shows a banner while the Whisper model is downloading or loading into VRAM,
  * so the user has visible feedback during the multi-minute first-run download
  * instead of a silent "Waiting to start..." state.
  *
- * Polls /api/model-status every 2s until state == "ready", then unmounts.
- * On the engine side, WHISKER_PRELOAD_MODEL=1 (set by the Tauri shell) causes
- * the model to start downloading the moment uvicorn boots, so this banner
- * usually appears within a second or two of app launch.
+ * Polls /api/model-status every 2s while booting or loading, then stops once
+ * state is "ready", "idle", or "error". Re-arms when Settings dispatches
+ * "whisker:model-preload-started".
  */
 export function ModelLoadBanner() {
   const [status, setStatus] = useState<Status | null>(null);
   const [reachedReady, setReachedReady] = useState(false);
+  const [polling, setPolling] = useState(true);
+  const [pollEpoch, setPollEpoch] = useState(0);
   const [bootStartedAt] = useState(() => Date.now());
-  // Forces a re-render every second so the "Engine starting… Xs elapsed"
-  // fallback actually advances even when /api/model-status never responds
-  // (e.g. engine wedged on GIL-holding GPU init). Without this, fetch()
-  // hangs forever, setStatus never fires, React never re-renders, and the
-  // banner stays in its initial null state with no visible feedback.
   const [, forceTick] = useState(0);
 
   useEffect(() => {
-    let alive = true;
-    let timer: number | null = null;
-    let pollTimer: number | null = null;
-
-    const tick = async () => {
-      // Race the fetch against a 4s ceiling so a hung engine can't pin the
-      // banner in a forever-pending state. AbortController would be cleaner
-      // but the existing api.request() helper doesn't take a signal.
-      try {
-        const s = await Promise.race([
-          api.modelStatus(),
-          new Promise<never>((_, rej) =>
-            setTimeout(() => rej(new Error("status-timeout")), 4000)
-          ),
-        ]);
-        if (!alive) return;
-        setStatus(s);
-        if (s.state === "ready") {
-          setReachedReady(true);
-          return;
-        }
-      } catch {
-        // engine wedged / still booting — keep polling, fallback covers it
-      }
-      pollTimer = window.setTimeout(tick, 2000);
+    const onPreloadStarted = () => {
+      setReachedReady(false);
+      setPolling(true);
+      setPollEpoch((n) => n + 1);
     };
-    tick();
-
-    // 1 Hz heartbeat so the elapsed-time fallback advances visibly.
-    timer = window.setInterval(() => forceTick((n) => n + 1), 1000);
-
+    window.addEventListener("whisker:model-preload-started", onPreloadStarted);
     return () => {
-      alive = false;
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
-      if (timer !== null) window.clearInterval(timer);
+      window.removeEventListener("whisker:model-preload-started", onPreloadStarted);
     };
   }, []);
 
-  // Once we've seen "ready" once, hide forever (don't flicker on settings change).
+  useEffect(() => {
+    let alive = true;
+    let pollTimer: number | null = null;
+    let activeController: AbortController | null = null;
+
+    const tick = async () => {
+      activeController?.abort();
+      const controller = new AbortController();
+      activeController = controller;
+      const timeoutId = window.setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
+
+      try {
+        const s = await api.modelStatus(controller.signal);
+        if (!alive) return;
+        setStatus(s);
+        if (s.state === "ready" || s.state === "idle" || s.state === "error") {
+          if (s.state === "ready") setReachedReady(true);
+          setPolling(false);
+          return;
+        }
+      } catch {
+        // Engine still booting or timed out: keep polling until it answers.
+        if (!alive) return;
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+
+      if (alive) {
+        pollTimer = window.setTimeout(() => {
+          void tick();
+        }, POLL_INTERVAL_MS);
+      }
+    };
+
+    setPolling(true);
+    void tick();
+
+    return () => {
+      alive = false;
+      activeController?.abort();
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
+  }, [pollEpoch]);
+
+  // Run the 1 Hz elapsed ticker only while actively polling during boot or model loading.
+  const shouldTickElapsed =
+    polling && !reachedReady && (status === null || status.state === "loading");
+
+  useEffect(() => {
+    if (!shouldTickElapsed) return;
+    const timer = window.setInterval(() => forceTick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [shouldTickElapsed]);
+
   if (reachedReady) return null;
 
-  // Engine hasn't responded yet — show a "starting" pill so the user has
-  // some feedback that something is happening between launch and first
-  // /api/model-status response.
+  // Engine has not responded yet: show a starting banner after 3s so warm boots do not flash.
   if (status === null) {
     const sec = Math.max(0, Math.round((Date.now() - bootStartedAt) / 1000));
-    // Don't render at all for the first ~3s to avoid flashing on warm boot.
     if (sec < 3) return null;
     return (
       <div
@@ -85,7 +107,7 @@ export function ModelLoadBanner() {
           aria-hidden
         />
         <span className="flex-1">
-          Engine starting… <span className="text-fg-muted">{sec}s elapsed</span>
+          Engine starting... <span className="text-fg-muted">{sec}s elapsed</span>
         </span>
       </div>
     );
@@ -124,7 +146,7 @@ export function ModelLoadBanner() {
         ) : (
           <>
             Loading transcription model
-            {status.model ? ` (${status.model})` : ""}…{" "}
+            {status.model ? ` (${status.model})` : ""}...{" "}
             <span className="text-fg-muted">
               {gb} GB cached · {elapsedLabel} elapsed
             </span>

@@ -204,7 +204,7 @@ export function PlaylistImportDialog({ url, visualMode, onCancel, onSubmitted }:
               <Input
                 value={tagName}
                 onChange={(e) => setTagName(e.target.value)}
-                placeholder="optional — tag all queued videos"
+                placeholder="optional, tag all queued videos"
                 className="h-8 bg-bg-elevated-2 border-border-hairline text-[12px] flex-1"
                 disabled={submitting}
               />

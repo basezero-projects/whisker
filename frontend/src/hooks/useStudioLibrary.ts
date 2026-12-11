@@ -43,6 +43,7 @@ export function useStudioLibrary() {
       setSessions(rows);
       const activeId = activeSessionIdRef.current;
       if (activeId !== null && !rows.some((row) => row.id === activeId)) {
+        activeSessionIdRef.current = null;
         setActiveSession(null);
         setTurns([]);
         setNotes([]);
@@ -66,6 +67,7 @@ export function useStudioLibrary() {
     const request = ++selectionRef.current;
     requestedSessionIdRef.current = sessionId;
     if (sessionId === null) {
+      activeSessionIdRef.current = null;
       setActiveSession(null);
       setTurns([]);
       setNotes([]);
@@ -81,6 +83,7 @@ export function useStudioLibrary() {
       const detail = await studioApi.getSession(sessionId);
       if (request === selectionRef.current) {
         setMediaCheckError(null);
+        activeSessionIdRef.current = detail.session.id;
         setActiveSession(detail.session);
         setTurns(detail.turns);
         setNotes(detail.notes);
@@ -135,6 +138,7 @@ export function useStudioLibrary() {
 
   const createSession = useCallback(async (input: CreateStudioSessionInput, localFile?: File) => {
     const request = ++selectionRef.current;
+    setLoading(false);
     const session = await studioApi.createSession(input);
     if (session.source_type === "file" && localFile) {
       try {
@@ -148,6 +152,7 @@ export function useStudioLibrary() {
     // Something else was opened while the create was in flight: keep the new
     // session in the list but leave the person where they went.
     if (request !== selectionRef.current) return session;
+    activeSessionIdRef.current = session.id;
     setActiveSession(session);
     setTurns([]);
     setNotes([]);
@@ -170,17 +175,19 @@ export function useStudioLibrary() {
     // a create in flight from opening the session it just made.
     if (sessionId === activeSessionIdRef.current || sessionId === requestedSessionIdRef.current) {
       selectionRef.current += 1;
+      requestedSessionIdRef.current = null;
+      setLoading(false);
     }
     await studioApi.deleteSession(sessionId);
     setSessions((rows) => rows.filter((row) => row.id !== sessionId));
-    setActiveSession((current) => {
-      if (current?.id !== sessionId) return current;
+    if (activeSessionIdRef.current === sessionId) {
+      activeSessionIdRef.current = null;
+      setActiveSession(null);
       setTurns([]);
       setNotes([]);
       setLocalMediaAvailable(null);
       setMediaCheckError(null);
-      return null;
-    });
+    }
   }, []);
 
   const addTurn = useCallback(async (input: AddStudioTurnInput) => {

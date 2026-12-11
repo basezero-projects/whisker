@@ -9,8 +9,8 @@ export type CopyVariant = "plain" | "timestamps" | "markdown";
 export type DownloadFormat = "txt" | "srt" | "vtt" | "pdf";
 
 interface Props {
-  onCopy: (variant: CopyVariant) => void;
-  onDownload: (format: DownloadFormat) => void;
+  onCopy: (variant: CopyVariant) => Promise<boolean | void> | boolean | void;
+  onDownload: (format: DownloadFormat) => Promise<void> | void;
   onEdit: () => void;
   onRetranscribe: () => void;
   onGenerateVisuals: () => void;
@@ -57,6 +57,7 @@ export function DetailToolbar({
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
   const [copiedVariant, setCopiedVariant] = useState<CopyVariant | null>(null);
   const copyWrapRef = useRef<HTMLDivElement>(null);
+  const downloadWrapRef = useRef<HTMLDivElement>(null);
   const copiedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -64,9 +65,32 @@ export function DetailToolbar({
     const onDown = (e: MouseEvent) => {
       if (!copyWrapRef.current?.contains(e.target as Node)) setCopyMenuOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCopyMenuOpen(false);
+    };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [copyMenuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!downloadWrapRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     return () => {
@@ -74,8 +98,9 @@ export function DetailToolbar({
     };
   }, []);
 
-  const fireCopy = (variant: CopyVariant) => {
-    onCopy(variant);
+  const fireCopy = async (variant: CopyVariant) => {
+    const ok = await onCopy(variant);
+    if (ok === false) return;
     if (copiedTimeoutRef.current) clearTimeout(copiedTimeoutRef.current);
     setCopiedVariant(variant);
     copiedTimeoutRef.current = setTimeout(() => {
@@ -137,7 +162,7 @@ export function DetailToolbar({
           </div>
         )}
       </div>
-      <div className="relative">
+      <div className="relative" ref={downloadWrapRef}>
         <Button
           variant="outline"
           onClick={() => setMenuOpen((o) => !o)}

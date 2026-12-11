@@ -37,7 +37,7 @@ export function DuplicateDialog({
           <DialogDescription className="text-[12px] text-fg-muted">
             This URL is already in your library. You can open the existing
             transcript or re-transcribe from scratch (clears the current
-            result + cost).
+            transcript).
           </DialogDescription>
         </DialogHeader>
 

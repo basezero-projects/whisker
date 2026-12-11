@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Volume2, Pencil, Check, X } from "lucide-react";
 
 const SINK_KEY = "whisker:audio-sink-id";
@@ -9,16 +9,40 @@ interface Device {
   label: string;
 }
 
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function removeStorage(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function loadAliases(): Record<string, string> {
   try {
-    return JSON.parse(localStorage.getItem(ALIAS_KEY) || "{}");
+    return JSON.parse(readStorage(ALIAS_KEY) || "{}");
   } catch {
     return {};
   }
 }
 
 function saveAliases(aliases: Record<string, string>) {
-  localStorage.setItem(ALIAS_KEY, JSON.stringify(aliases));
+  writeStorage(ALIAS_KEY, JSON.stringify(aliases));
 }
 
 interface Props {
@@ -27,7 +51,7 @@ interface Props {
 
 export function AudioOutputPicker({ audioEl }: Props) {
   const [devices, setDevices] = useState<Device[]>([]);
-  const [sinkId, setSinkId] = useState<string>(() => localStorage.getItem(SINK_KEY) || "");
+  const [sinkId, setSinkId] = useState<string>(() => readStorage(SINK_KEY) || "");
   const [aliases, setAliases] = useState<Record<string, string>>(loadAliases);
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -38,8 +62,12 @@ export function AudioOutputPicker({ audioEl }: Props) {
     () => typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype
   );
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     try {
+      if (!navigator.mediaDevices?.enumerateDevices) {
+        setDevices([]);
+        return;
+      }
       const list = await navigator.mediaDevices.enumerateDevices();
       setDevices(
         list
@@ -49,35 +77,27 @@ export function AudioOutputPicker({ audioEl }: Props) {
     } catch {
       setDevices([]);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (!supported) return;
-    // Tauri's WebView2 auto-grants mic permission via our Rust handler, so this
-    // getUserMedia call is silent — its only purpose is to unmask device labels.
-    // In a regular browser (or if the user previously denied), this quietly fails
-    // and we fall back to numbered "Output N" entries.
-    (async () => {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((t) => t.stop());
-      } catch {
-        // no-op; labels just stay blank
-      }
-      refresh();
-    })();
-    const onChange = () => refresh();
-    navigator.mediaDevices.addEventListener("devicechange", onChange);
-    return () => navigator.mediaDevices.removeEventListener("devicechange", onChange);
-  }, [supported]);
+    void refresh();
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.addEventListener) return;
+    const onChange = () => void refresh();
+    mediaDevices.addEventListener("devicechange", onChange);
+    return () => mediaDevices.removeEventListener("devicechange", onChange);
+  }, [supported, refresh]);
 
   useEffect(() => {
-    if (!audioEl || !sinkId || !supported) return;
+    if (!audioEl || !supported) return;
     (audioEl as HTMLAudioElement & { setSinkId: (id: string) => Promise<void> })
       .setSinkId(sinkId)
       .catch(() => {
-        setSinkId("");
-        localStorage.removeItem(SINK_KEY);
+        if (sinkId !== "") {
+          setSinkId("");
+          removeStorage(SINK_KEY);
+        }
       });
   }, [audioEl, sinkId, supported]);
 
@@ -104,8 +124,8 @@ export function AudioOutputPicker({ audioEl }: Props) {
 
   const select = (id: string) => {
     setSinkId(id);
-    if (id) localStorage.setItem(SINK_KEY, id);
-    else localStorage.removeItem(SINK_KEY);
+    if (id) writeStorage(SINK_KEY, id);
+    else removeStorage(SINK_KEY);
     setOpen(false);
   };
 
@@ -240,8 +260,8 @@ export function AudioOutputPicker({ audioEl }: Props) {
             <>
               <div className="my-1 border-t border-border-hairline" />
               <div className="px-3 py-2 text-[11px] text-fg-muted leading-relaxed">
-                Device names are hidden by the browser. Click each one to test — once
-                you find the right output, use the pencil to rename it.
+                Device names are hidden by the browser. Click each one to test, then use
+                the pencil to rename it.
               </div>
             </>
           )}

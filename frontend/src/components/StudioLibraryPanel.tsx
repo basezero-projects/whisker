@@ -1,5 +1,6 @@
 import { Clock3, FileAudio2, Link2, LoaderCircle, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { relativeTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { StudioSessionSummary } from "@/lib/studio";
 
@@ -11,18 +12,6 @@ interface Props {
   onNew: () => void;
   onDelete: (sessionId: number) => void;
   className?: string;
-}
-
-const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
-
-function ageLabel(value: string): string {
-  const utc = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : value + "Z";
-  const ageMs = new Date(utc).getTime() - Date.now();
-  const minutes = Math.round(ageMs / 60_000);
-  if (Math.abs(minutes) < 60) return relativeTime.format(minutes, "minute");
-  const hours = Math.round(minutes / 60);
-  if (Math.abs(hours) < 24) return relativeTime.format(hours, "hour");
-  return relativeTime.format(Math.round(hours / 24), "day");
 }
 
 export function StudioLibraryPanel({
@@ -86,7 +75,7 @@ export function StudioLibraryPanel({
                         <div className="truncate text-[12px] font-medium text-fg">{session.title}</div>
                         <div className="mt-1 flex items-center gap-1.5 text-[10px] text-fg-subtle">
                           <Clock3 className="h-2.5 w-2.5" />
-                          {ageLabel(session.updated_at)}
+                          {relativeTime(session.updated_at)}
                         </div>
                       </div>
                     </div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Play, Pause } from "lucide-react";
 import { fmtTime } from "@/lib/format";
 import { AudioOutputPicker } from "./AudioOutputPicker";
@@ -6,6 +6,15 @@ import { PlaybackSpeedPicker } from "./PlaybackSpeedPicker";
 import { cn } from "@/lib/utils";
 
 const SPEED_KEY = "whisker:playback-speed";
+
+function readSpeed(): number {
+  try {
+    const v = parseFloat(localStorage.getItem(SPEED_KEY) || "1");
+    return Number.isFinite(v) && v > 0 ? v : 1;
+  } catch {
+    return 1;
+  }
+}
 
 interface Props {
   src: string;
@@ -16,48 +25,72 @@ interface Props {
 
 export function AudioPlayer({ src, onTimeUpdate, audioRef, className }: Props) {
   const internalRef = useRef<HTMLAudioElement | null>(null);
+  const scrubbingRef = useRef(false);
+  const onTimeUpdateRef = useRef(onTimeUpdate);
+  onTimeUpdateRef.current = onTimeUpdate;
+
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
-  const [scrubbing, setScrubbing] = useState(false);
   const [audioEl, setAudioEl] = useState<HTMLAudioElement | null>(null);
-  const [speed, setSpeed] = useState<number>(() => {
-    const v = parseFloat(localStorage.getItem(SPEED_KEY) || "1");
-    return Number.isFinite(v) && v > 0 ? v : 1;
-  });
+  const [speed, setSpeed] = useState<number>(readSpeed);
 
-  const setRef = (el: HTMLAudioElement | null) => {
-    internalRef.current = el;
-    if (audioRef) audioRef.current = el;
-    setAudioEl(el);
-  };
+  const setRef = useCallback(
+    (el: HTMLAudioElement | null) => {
+      internalRef.current = el;
+      if (audioRef) audioRef.current = el;
+      setAudioEl(el);
+    },
+    [audioRef]
+  );
 
   useEffect(() => {
-    const a = internalRef.current;
-    if (!a) return;
-    const onLoaded = () => setDuration(a.duration || 0);
+    scrubbingRef.current = false;
+    setPlaying(false);
+    setCurrent(0);
+    setDuration(0);
+    setBuffered(0);
+  }, [src]);
+
+  useEffect(() => {
+    const stopScrubbing = () => {
+      scrubbingRef.current = false;
+    };
+    window.addEventListener("pointerup", stopScrubbing);
+    window.addEventListener("pointercancel", stopScrubbing);
+    return () => {
+      window.removeEventListener("pointerup", stopScrubbing);
+      window.removeEventListener("pointercancel", stopScrubbing);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!audioEl) return;
+    const onLoaded = () => setDuration(audioEl.duration || 0);
     const onTime = () => {
-      if (!scrubbing) setCurrent(a.currentTime);
-      onTimeUpdate?.(a.currentTime);
-      if (a.buffered.length > 0) setBuffered(a.buffered.end(a.buffered.length - 1));
+      if (!scrubbingRef.current) setCurrent(audioEl.currentTime);
+      onTimeUpdateRef.current?.(audioEl.currentTime);
+      if (audioEl.buffered.length > 0) {
+        setBuffered(audioEl.buffered.end(audioEl.buffered.length - 1));
+      }
     };
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
     const onEnded = () => setPlaying(false);
-    a.addEventListener("loadedmetadata", onLoaded);
-    a.addEventListener("timeupdate", onTime);
-    a.addEventListener("play", onPlay);
-    a.addEventListener("pause", onPause);
-    a.addEventListener("ended", onEnded);
+    audioEl.addEventListener("loadedmetadata", onLoaded);
+    audioEl.addEventListener("timeupdate", onTime);
+    audioEl.addEventListener("play", onPlay);
+    audioEl.addEventListener("pause", onPause);
+    audioEl.addEventListener("ended", onEnded);
     return () => {
-      a.removeEventListener("loadedmetadata", onLoaded);
-      a.removeEventListener("timeupdate", onTime);
-      a.removeEventListener("play", onPlay);
-      a.removeEventListener("pause", onPause);
-      a.removeEventListener("ended", onEnded);
+      audioEl.removeEventListener("loadedmetadata", onLoaded);
+      audioEl.removeEventListener("timeupdate", onTime);
+      audioEl.removeEventListener("play", onPlay);
+      audioEl.removeEventListener("pause", onPause);
+      audioEl.removeEventListener("ended", onEnded);
     };
-  }, [onTimeUpdate, scrubbing]);
+  }, [audioEl]);
 
   const toggle = () => {
     const a = internalRef.current;
@@ -74,10 +107,13 @@ export function AudioPlayer({ src, onTimeUpdate, audioRef, className }: Props) {
   };
 
   useEffect(() => {
-    const a = internalRef.current;
-    if (!a) return;
-    a.playbackRate = speed;
-    localStorage.setItem(SPEED_KEY, String(speed));
+    if (!audioEl) return;
+    audioEl.playbackRate = speed;
+    try {
+      localStorage.setItem(SPEED_KEY, String(speed));
+    } catch {
+      // ignore storage errors
+    }
   }, [speed, audioEl]);
 
   const pct = duration > 0 ? (current / duration) * 100 : 0;
@@ -124,8 +160,15 @@ export function AudioPlayer({ src, onTimeUpdate, audioRef, className }: Props) {
           step={0.01}
           value={current}
           onChange={onScrub}
-          onPointerDown={() => setScrubbing(true)}
-          onPointerUp={() => setScrubbing(false)}
+          onPointerDown={() => {
+            scrubbingRef.current = true;
+          }}
+          onPointerUp={() => {
+            scrubbingRef.current = false;
+          }}
+          onPointerCancel={() => {
+            scrubbingRef.current = false;
+          }}
           className="absolute inset-0 w-full opacity-0 cursor-pointer [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:appearance-none"
           aria-label="Seek"
         />

@@ -6,7 +6,12 @@ import path from "node:path";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: {
+      "@": path.resolve(__dirname, "./src"),
+      html2canvas: path.resolve(__dirname, "./src/lib/emptyStub.ts"),
+      canvg: path.resolve(__dirname, "./src/lib/emptyStub.ts"),
+      dompurify: path.resolve(__dirname, "./src/lib/emptyStub.ts"),
+    },
   },
   server: {
     host: "127.0.0.1",

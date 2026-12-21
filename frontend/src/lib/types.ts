@@ -119,6 +119,7 @@ export interface ModelOption {
   label: string;
   size_gb: number;
   en_only: boolean;
+  metal_compute?: "bfloat16" | "8bit";
   note: string;
 }
 
@@ -128,13 +129,15 @@ export interface ComputeOption {
   note: string;
 }
 
+export type TranscriptionDevice = "cuda" | "mps" | "cpu";
+
 export interface AppSettings {
   model: string;
-  device: "auto" | "cuda" | "cpu";
+  device: "auto" | TranscriptionDevice;
   compute: string;
-  resolved_device: "cuda" | "cpu";
+  resolved_device: TranscriptionDevice;
   resolved_compute: string;
-  has_cuda: boolean;
+  auto_device: TranscriptionDevice;
   model_catalog: ModelOption[];
   compute_catalog: ComputeOption[];
 }

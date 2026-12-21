@@ -923,28 +923,31 @@ def apply_tag_rules_to_all():
 @app.get("/api/settings")
 def get_settings():
     s = settings_mod.current()
+    device = settings_mod.resolve_device(s)
     return {
         "model": s.model,
         "device": s.device,
         "compute": s.compute,
-        "resolved_device": settings_mod.resolve_device(s),
-        "resolved_compute": settings_mod.resolve_compute(s),
-        "has_cuda": settings_mod.has_cuda(),
-        "model_catalog": settings_mod.MODEL_CATALOG,
+        "resolved_device": device,
+        "resolved_compute": settings_mod.resolve_compute(s, device),
+        "auto_device": settings_mod.auto_device(),
+        "model_catalog": settings_mod.model_catalog(),
         "compute_catalog": settings_mod.COMPUTE_CATALOG,
     }
 
 
 @app.put("/api/settings")
 def update_settings(req: SettingsUpdate):
-    model_ids = {m["id"] for m in settings_mod.MODEL_CATALOG}
+    model_ids = {m["id"] for m in settings_mod.model_catalog()}
     compute_ids = {c["id"] for c in settings_mod.COMPUTE_CATALOG}
     if req.model not in model_ids:
         raise HTTPException(400, f"unknown model: {req.model}")
     if req.compute not in compute_ids:
         raise HTTPException(400, f"unknown compute type: {req.compute}")
-    if req.device not in ("auto", "cuda", "cpu"):
-        raise HTTPException(400, f"unknown device: {req.device}")
+    if req.device not in ("auto", "cpu", settings_mod.auto_device()):
+        raise HTTPException(400, f"device unavailable: {req.device}")
+    if req.model in settings_mod.COHERE_MODELS and req.device == "cpu":
+        raise HTTPException(400, "Transcribe 2 requires an Apple GPU. Choose Whisper for CPU use.")
     new = settings_mod.Settings(model=req.model, device=req.device, compute=req.compute)
     settings_mod.update(new)
     # Force the next transcription to reload the model with the new settings.
@@ -980,7 +983,7 @@ def about_info():
     """Public version and project links. Used as the desktop readiness probe
     and for checking a self-hosted engine (no auth required)."""
     payload: dict = {
-        "version": "0.20.2",
+        "version": "0.21.0",
         "links": {
             "github": "https://github.com/basezero-projects/whisker",
             "docs": "https://github.com/basezero-projects/whisker#readme",
@@ -1007,9 +1010,7 @@ def model_preload():
     model and pre-fetch it before transcribing anything.
 
     Eagerly flips load-state to "loading" BEFORE spawning the worker thread.
-    The thread starts a child engine process for the actual Whisper load, so
-    ctranslate2's CUDA init can hold that process's GIL without starving
-    uvicorn in this parent process.
+    A child process loads the model so GPU initialization can't block uvicorn.
     """
     with _preload_lock:
         state = transcribe.get_load_state()
@@ -1041,7 +1042,7 @@ def model_preload():
 
 @app.get("/api/model-status")
 def model_status():
-    """Public load-state for the active Whisper model.
+    """Public load-state for the active transcription model.
 
     The desktop UI polls this on app launch (and during the gap between
     "transcribe clicked" and "downloading" callback firing) so it can render
@@ -1051,7 +1052,7 @@ def model_status():
     Returns:
       state: "idle" | "loading" | "ready" | "error"
       model: str — model name (e.g. "large-v3-turbo")
-      device: str — "cuda" | "cpu"
+      device: str, "mps" | "cuda" | "cpu"
       bytes_on_disk: int — size of the model cache dir on disk right now,
                      for showing a download progress estimate. 0 if no cache yet.
       error: str | null — populated only when state == "error"

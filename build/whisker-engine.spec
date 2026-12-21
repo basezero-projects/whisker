@@ -19,6 +19,7 @@ spec hard-fails below if it is missing.
 """
 import importlib.util
 import os
+import platform
 import sys
 from pathlib import Path
 from PyInstaller.utils.hooks import (
@@ -93,7 +94,7 @@ _require_cuda = os.environ.get("WHISKER_REQUIRE_CUDA", "").strip().lower() in ("
 if _missing:
     if len(_missing) == len(_NVIDIA_SUBS) and not _require_cuda:
         print(
-            "[spec] WARNING: no NVIDIA CUDA wheels found; building CPU-only engine. "
+            "[spec] WARNING: no NVIDIA CUDA wheels found; building without CUDA. "
             "Set WHISKER_REQUIRE_CUDA=1 to fail when CUDA DLLs are absent."
         )
     else:
@@ -177,19 +178,33 @@ hiddenimports = [
 ]
 
 
+module_collection_mode = {}
+# MLX loads its Metal kernels from the directory next to libmlx.
+if sys.platform == "darwin" and platform.machine() == "arm64" and int(platform.release().split(".")[0]) >= 24:
+    import mlx.core
+    metal = Path(mlx.core.__file__).parent / "lib" / "mlx.metallib"
+    datas.append((str(metal), "mlx/lib"))
+    # Native MLX imports two Python helpers at initialization. MLX Audio
+    # discovers model families by scanning directories on disk.
+    hiddenimports += ["mlx._reprlib_fix", "mlx.__array_api_info", "mlx_audio.stt.models.cohere_asr_v2"]
+    module_collection_mode["mlx_audio.stt.models.cohere_asr_v2"] = "py"
+
+
 a = Analysis(
     [str(PROJECT_ROOT / "backend" / "cli.py")],
     pathex=[str(PROJECT_ROOT)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
+    module_collection_mode=module_collection_mode,
     hookspath=[],
     runtime_hooks=[],
     excludes=[
         # Cuts unused transitive bloat from the desktop bundle
+        # The MLX Cohere loader uses tokenizers and NumPy directly.
+        "transformers",
+        "scipy",
         "matplotlib",
-        "scipy.spatial",
-        "scipy.io",
         "tkinter",
         "PIL.ImageQt",
         "pytest",

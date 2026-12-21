@@ -58,6 +58,7 @@ def test_settings_load_honors_explicit_env_and_defaults(tmp_db, monkeypatch):
 
     for key in ("WHISPER_MODEL", "WHISPER_DEVICE", "WHISPER_COMPUTE"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(settings, "has_mlx", lambda: False)
     default_s = settings.Settings.load()
     assert (default_s.model, default_s.device, default_s.compute) == (
         "large-v3-turbo",

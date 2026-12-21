@@ -66,11 +66,6 @@ BLOB_URL = os.environ.get(
     f"file:///{AUDIO_CACHE.as_posix()}",
 )
 
-# Whisper defaults (honored by Settings.load() on first run when set via env)
-WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
-WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "auto")
-WHISPER_COMPUTE = os.environ.get("WHISPER_COMPUTE", "int8_float16")
-
 # Server
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("WHISKER_PORT", os.environ.get("SYVR_TRANSCRIBE_PORT", "8765")))

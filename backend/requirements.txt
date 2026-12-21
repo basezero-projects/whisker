@@ -3,11 +3,14 @@ python-multipart>=0.0.20
 uvicorn[standard]>=0.32.0
 yt-dlp[default]>=2026.8.19
 faster-whisper==1.2.1
+# Metal support for Whisper and local Cohere Transcribe 2 on Apple Silicon.
+ctranslate2>=4.9.4,<5; sys_platform == "darwin"
+mlx==0.33.0; sys_platform == "darwin" and platform_machine == "arm64" and platform_release >= "24"
+mlx-audio==0.6.11; sys_platform == "darwin" and platform_machine == "arm64" and platform_release >= "24"
 pydantic>=2.13.0
 mcp>=1.27.0,<2
 
-# CUDA runtime DLLs (ctranslate2 4.x does not bundle them). Skipped on macOS
-# where NVIDIA CUDA is unavailable and faster-whisper runs on Apple Silicon CPU.
+# CTranslate2 does not bundle the NVIDIA runtime DLLs.
 nvidia-cublas-cu12; sys_platform != "darwin"
 nvidia-cudnn-cu12; sys_platform != "darwin"
 nvidia-cuda-nvrtc-cu12; sys_platform != "darwin"

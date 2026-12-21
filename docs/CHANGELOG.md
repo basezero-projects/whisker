@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.21.0] - 2026-12-21
+
+### Added
+- Whisker now uses the Apple GPU automatically on supported Macs. Settings shows the device and precision for each model.
+- Cohere Transcribe 2 Nano is the default on Apple Silicon with MLX. The larger Transcribe 2 model is also available. Both run locally in 14 languages and split long recordings at quiet points. Existing selections stay in place.
+
+### Changed
+- Whisper can run on Metal using Float16. Select a Whisper model to use more languages or switch to CPU.
+
+### Fixed
+- Whisper no longer carries text from one window into the next, which could cause repeated passages. Whisker also keeps Whisper timestamps within the recording.
+
 ## [0.20.2] - 2026-12-21
 
 ### Fixed

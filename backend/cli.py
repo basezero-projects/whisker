@@ -286,7 +286,7 @@ def _exit_worker(code: int = 0) -> None:
 def model_warm_worker(
     parent_pid: Optional[int] = typer.Option(None, "--parent-pid"),
 ):
-    """Helper process: load the configured Whisper model outside uvicorn."""
+    """Helper process: load the configured transcription model outside uvicorn."""
     if parent_pid is not None:
         _start_parent_watchdog(parent_pid)
 

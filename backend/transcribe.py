@@ -82,7 +82,7 @@ _model_lock = threading.Lock()
 _load_state: dict = {
     "state": "idle",       # idle | loading | ready | error
     "model": None,         # str: model name being loaded / loaded
-    "device": None,        # str: cuda | cpu | auto
+    "device": None,        # str: mps | cuda | cpu
     "started_at": None,    # float: time.time() when loading began
     "ready_at": None,      # float: time.time() when load finished
     "error": None,         # str | None
@@ -95,7 +95,7 @@ def get_load_state() -> dict:
 
 
 def get_model() -> Any:
-    """Return the loaded Whisper model, reloading if user settings changed.
+    """Return the loaded transcription model, reloading if user settings changed.
 
     Holds _model_lock for the duration of the construct call so concurrent
     callers (lifespan preload thread + worker thread) serialize: the first
@@ -106,7 +106,7 @@ def get_model() -> Any:
     global _model, _model_signature
     s = settings_mod.current()
     device = settings_mod.resolve_device(s)
-    compute = settings_mod.resolve_compute(s)
+    compute = settings_mod.resolve_compute(s, device)
     sig = (s.model, device, compute)
     with _model_lock:
         if _model is not None and _model_signature == sig:
@@ -120,16 +120,19 @@ def get_model() -> Any:
             "error": None,
         })
         try:
-            # Lazy-import faster_whisper here so the parent uvicorn process
-            # avoids loading Whisper / PyAV / HF Hub during cold start.
-            from faster_whisper import WhisperModel
+            if s.model in settings_mod.COHERE_MODELS:
+                from backend.cohere_asr import CohereModel
 
-            _model = WhisperModel(
-                s.model,
-                device=device,
-                compute_type=compute,
-                download_root=str(config.MODEL_CACHE),
-            )
+                if device != "mps" or not settings_mod.has_mlx():
+                    raise RuntimeError("Transcribe 2 needs an Apple GPU with MLX. Choose Whisper in Settings.")
+                _model = CohereModel(settings_mod.COHERE_MODELS[s.model], config.MODEL_CACHE)
+            else:
+                from faster_whisper import WhisperModel
+
+                _model = WhisperModel(
+                    s.model, device=device, compute_type=compute,
+                    download_root=str(config.MODEL_CACHE),
+                )
         except Exception as e:
             _load_state.update({"state": "error", "error": str(e)})
             raise
@@ -191,7 +194,7 @@ def _run_engine_worker(
 ) -> list[str]:
     """Run a child engine process and consume JSON progress events.
 
-    The child process is the isolation boundary for faster-whisper/ctranslate2.
+    The child process is the isolation boundary for native GPU inference.
     Its native GPU init can hold the GIL without starving uvicorn in the parent.
     """
     env = os.environ.copy()
@@ -278,10 +281,10 @@ def _run_engine_worker(
 
 
 def warm_model_in_worker() -> None:
-    """Load the active Whisper model in a child process.
+    """Load the active transcription model in a child process.
 
     Used by /api/model-preload so the parent FastAPI process remains responsive
-    while ctranslate2 initializes CUDA.
+    while ctranslate2 initializes the GPU.
     """
     s = settings_mod.current()
     _set_parent_load_state("loading", model=s.model, device=settings_mod.resolve_device(s))
@@ -495,23 +498,34 @@ def _transcribe_file_in_process(
     model = get_model()
     if progress_cb:
         progress_cb("transcribing")
-    segments_iter, info = model.transcribe(
-        str(audio_path),
-        beam_size=5,
-        vad_filter=True,
-        initial_prompt=INITIAL_PROMPT,
-    )
+    from backend.cohere_asr import CohereModel
+
+    streaming = isinstance(model, CohereModel)
+    if streaming:
+        segments_iter, info = model.transcribe(audio_path)
+    else:
+        segments_iter, info = model.transcribe(
+            str(audio_path), beam_size=5, vad_filter=True,
+            # Carrying the previous window into the padded tail can repeat text.
+            condition_on_previous_text=False, initial_prompt=INITIAL_PROMPT,
+        )
     segments = []
     text_parts = []
     total = info.duration or 0.0
+    # For streaming audio, container metadata is only a progress estimate.
+    limit = None if streaming or total <= 0 else total
     last_pct = -1.0
     last_emit_at = 0.0
     for seg in segments_iter:
+        # Whisper can emit more timestamps in the padding of its last window.
+        if limit is not None and seg.start >= limit:
+            continue
         corrected = apply_corrections(seg.text)
-        segments.append({"start": seg.start, "end": seg.end, "text": corrected})
+        end = min(seg.end, limit) if limit is not None else seg.end
+        segments.append({"start": seg.start, "end": end, "text": corrected})
         text_parts.append(corrected)
         if (transcript_id is not None or pct_cb is not None) and total > 0:
-            pct = max(0.0, min(1.0, seg.end / total))
+            pct = max(0.0, min(1.0, end / total))
             now = time.monotonic()
             should_emit = (
                 last_pct < 0.0
@@ -552,8 +566,8 @@ def transcribe_file(
 ) -> dict:
     """Transcribe an audio file in a child engine process.
 
-    The parent process must remain responsive while ctranslate2 initializes CUDA.
-    Running the Whisper load/transcribe path in a helper process prevents a
+    The parent process must remain responsive while ctranslate2 initializes the GPU.
+    Running model loading and transcription in a helper process prevents a
     GIL-holding native extension from starving uvicorn.
     """
     with tempfile.TemporaryDirectory(prefix="whisker-worker-") as tmp:

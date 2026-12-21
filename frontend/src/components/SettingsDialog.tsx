@@ -22,13 +22,16 @@ interface Props {
   updater?: UpdaterHandle;
 }
 
+const DEVICE_LABEL = { mps: "Apple GPU (Metal)", cuda: "NVIDIA GPU (CUDA)", cpu: "CPU" };
+const METAL_PRECISION = { bfloat16: "MLX · BF16", "8bit": "MLX · 8-bit" };
+
 const SELECT_CLASS =
   "h-9 w-full bg-bg-elevated-2 border border-border-hairline rounded-md px-2.5 text-[13px] text-fg focus:outline-none focus:border-border-strong appearance-none cursor-pointer";
 
 export function SettingsDialog({ open, onOpenChange, updater }: Props) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [model, setModel] = useState("");
-  const [device, setDevice] = useState<"auto" | "cuda" | "cpu">("auto");
+  const [device, setDevice] = useState<AppSettings["device"]>("auto");
   const [compute, setCompute] = useState("");
   const [saving, setSaving] = useState(false);
   const [preloading, setPreloading] = useState(false);
@@ -64,7 +67,7 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
       setModel(updated.model);
       setDevice(updated.device);
       setCompute(updated.compute);
-      toast.success("Settings saved. Reload the next transcription to apply them.");
+      toast.success("Settings saved for the next transcription.");
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -132,6 +135,10 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
   };
 
   const selectedModel = settings?.model_catalog.find((m) => m.id === model);
+  const effectiveDevice = device === "auto" ? settings?.auto_device : device;
+  const unavailable = !selectedModel ||
+    (device !== "auto" && device !== "cpu" && device !== settings?.auto_device) ||
+    (selectedModel.metal_compute && effectiveDevice !== "mps");
   const selectedCompute = settings?.compute_catalog.find((c) => c.id === compute);
 
   return (
@@ -149,25 +156,31 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
         ) : (
           <div className="space-y-4 text-[13px]">
             <section>
-              <label className="block mb-1.5 text-[11px] uppercase tracking-wider text-fg-muted">
+              <label htmlFor="transcription-model" className="block mb-1.5 text-[11px] uppercase tracking-wider text-fg-muted">
                 Model
               </label>
-              <div className="flex items-stretch gap-2">
+              <div className="flex flex-wrap items-stretch gap-2">
                 <select
+                  id="transcription-model"
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  className={`${SELECT_CLASS} flex-1`}
+                  onChange={(e) => {
+                    const next = settings.model_catalog.find((m) => m.id === e.target.value);
+                    if (next?.metal_compute && device === "cpu") setDevice("auto");
+                    setModel(e.target.value);
+                  }}
+                  className={SELECT_CLASS + " min-w-0 flex-[1_1_210px]"}
                 >
+                  {!selectedModel && <option value={model} disabled>{model} (unavailable)</option>}
                   {settings.model_catalog.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.label}, ~{m.size_gb.toFixed(1)} GB, {m.en_only ? "English only" : "multilingual"}
+                      {m.label}{m.en_only ? " (English)" : ""}
                     </option>
                   ))}
                 </select>
                 <Button
                   variant="ghost"
                   onClick={() => void preloadSelectedModel()}
-                  disabled={preloading || saving}
+                  disabled={preloading || saving || unavailable}
                   className="border border-border-hairline hover:border-border-strong px-3 whitespace-nowrap"
                   title="Download the selected model now so the first transcription doesn't have to wait"
                 >
@@ -177,60 +190,59 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
               </div>
               {selectedModel && (
                 <div className="mt-1.5 text-[11px] text-fg-muted leading-snug">
-                  {selectedModel.note}
+                  ~{selectedModel.size_gb.toFixed(1)} GB. {selectedModel.note}
                 </div>
               )}
             </section>
 
             <section>
-              <label className="block mb-1.5 text-[11px] uppercase tracking-wider text-fg-muted">
+              <label htmlFor="transcription-device" className="block mb-1.5 text-[11px] uppercase tracking-wider text-fg-muted">
                 Device
               </label>
               <select
+                id="transcription-device"
                 value={device}
-                onChange={(e) => setDevice(e.target.value as "auto" | "cuda" | "cpu")}
+                onChange={(e) => setDevice(e.target.value as AppSettings["device"])}
                 className={SELECT_CLASS}
               >
-                <option value="auto">Auto (let Whisker pick)</option>
-                <option value="cuda" disabled={!settings.has_cuda}>
-                  CUDA {settings.has_cuda ? "(GPU detected)" : "(no GPU detected)"}
-                </option>
-                <option value="cpu">CPU</option>
+                <option value="auto">Auto · {DEVICE_LABEL[settings.auto_device]}</option>
+                {settings.auto_device !== "cpu" && (
+                  <option value={settings.auto_device}>{DEVICE_LABEL[settings.auto_device]}</option>
+                )}
+                {device !== "auto" && device !== "cpu" && device !== settings.auto_device && (
+                  <option value={device} disabled>{DEVICE_LABEL[device]} (unavailable)</option>
+                )}
+                <option value="cpu" disabled={!!selectedModel?.metal_compute}>CPU</option>
               </select>
-              <div className="mt-1.5 text-[11px] text-fg-muted">
-                {settings.has_cuda ? "CUDA GPU available" : "No GPU, CPU only"}, currently using{" "}
-                <span className="font-mono text-fg">{settings.resolved_device}</span>
+              <div className="mt-1.5 text-[11px] text-fg-muted" aria-live="polite">
+                {unavailable ? (
+                  <span className="text-danger">Select an available model and device.</span>
+                ) : effectiveDevice === "mps" ? (
+                  <span>Apple GPU · {selectedModel?.metal_compute
+                    ? METAL_PRECISION[selectedModel.metal_compute]
+                    : "Metal · Float16 (experimental)"}</span>
+                ) : effectiveDevice === "cpu" ? "CPU · Int8" : "NVIDIA GPU · CUDA"}
               </div>
             </section>
 
-            <section>
-              <label className="block mb-1.5 text-[11px] uppercase tracking-wider text-fg-muted">
-                Compute type
-              </label>
-              <select
-                value={compute}
-                onChange={(e) => setCompute(e.target.value)}
-                className={SELECT_CLASS}
-              >
-                {settings.compute_catalog.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-              {selectedCompute && (
-                <div className="mt-1.5 text-[11px] text-fg-muted leading-snug">
-                  {selectedCompute.note}
-                  {compute !== settings.resolved_compute && (
-                    <>
-                      {" "}(resolves to{" "}
-                      <span className="font-mono text-fg">{settings.resolved_compute}</span> on this hardware.
-                      )
-                    </>
-                  )}
-                </div>
-              )}
-            </section>
+            {effectiveDevice === "cuda" && (
+              <section>
+                <label htmlFor="transcription-compute" className="block mb-1.5 text-[11px] uppercase tracking-wider text-fg-muted">
+                  Compute type
+                </label>
+                <select
+                  id="transcription-compute"
+                  value={compute}
+                  onChange={(e) => setCompute(e.target.value)}
+                  className={SELECT_CLASS}
+                >
+                  {settings.compute_catalog.map((c) => (
+                    <option key={c.id} value={c.id}>{c.label}</option>
+                  ))}
+                </select>
+                <div className="mt-1.5 text-[11px] text-fg-muted">{selectedCompute?.note}</div>
+              </section>
+            )}
 
             <section className="space-y-2 border-t border-border-hairline pt-4">
               <div className="flex items-center justify-between gap-3">
@@ -374,7 +386,7 @@ export function SettingsDialog({ open, onOpenChange, updater }: Props) {
               </Button>
               <Button
                 onClick={save}
-                disabled={!dirty || saving}
+                disabled={!dirty || saving || unavailable}
                 className="bg-fg text-bg-base hover:opacity-90 disabled:opacity-40"
               >
                 {saving ? "Saving…" : "Save"}

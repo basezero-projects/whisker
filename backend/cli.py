@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import multiprocessing
 import os
 import signal
 import sys
@@ -256,7 +257,7 @@ def _emit_worker_event(payload: dict) -> None:
 
 
 def _exit_worker(code: int = 0) -> None:
-    """End a one-shot worker process without running interpreter shutdown.
+    """Exit a one-shot worker without risking CUDA teardown on supported hosts.
 
     CPython finalization destructs the module-global ctranslate2 model held in
     `transcribe._model`, and that CUDA teardown fastfails with
@@ -267,13 +268,12 @@ def _exit_worker(code: int = 0) -> None:
     anyway. Reproduces reliably on long audio (a 72 minute file), never on
     short clips.
 
-    These workers own no state that needs finalizing: results are already
-    flushed to disk and stdout, and the DB session is per-call. So skip
-    finalization entirely and let the exit code mean what it says.
-
-    Only for the one-shot `*-worker` subcommands. `serve`, `worker`, and `mcp`
-    are long-lived and must shut down normally.
+    macOS has no CUDA teardown and needs Python finalizers to unlink the
+    named semaphores created during transcription.
     """
+    if sys.platform == "darwin":
+        sys.exit(code)
+
     try:
         sys.stdout.flush()
         sys.stderr.flush()
@@ -347,7 +347,7 @@ def transcribe_file_worker(
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(json.dumps(result), encoding="utf-8")
     except Exception:
-        # Print before hard-exiting: Typer's own handler would render the
+        # Print before exiting: Typer's own handler would render the
         # traceback during shutdown, which is exactly the path that fastfails
         # and would replace a real error with a meaningless 0xC0000409.
         traceback.print_exc()
@@ -373,4 +373,7 @@ def migrate():
 
 
 if __name__ == "__main__":
+    # On macOS the frozen executable also starts Python's resource tracker.
+    # Let PyInstaller handle its interpreter arguments before Typer sees them.
+    multiprocessing.freeze_support()
     app()

@@ -1,10 +1,22 @@
 """Smoke tests for the `whisker-engine` CLI entrypoint."""
+import pytest
 from typer.testing import CliRunner
 
 from backend.cli import app
 
 
 runner = CliRunner()
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_macos_worker_allows_python_cleanup(monkeypatch, code):
+    from backend import cli
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setattr(cli.os, "_exit", lambda _: pytest.fail("Skipped Python cleanup"))
+    with pytest.raises(SystemExit) as result:
+        cli._exit_worker(code)
+    assert result.value.code == code
 
 
 def test_help_lists_all_subcommands():

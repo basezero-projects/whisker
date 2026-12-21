@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.2] - 2026-12-21
+
+### Fixed
+- **Mac transcription**. Starting a transcription no longer sends Python’s background process arguments to Whisker’s command line. The packaged engine handles the multiprocessing resource tracker before parsing commands and releases its semaphores when a Mac worker exits.
+- **Engine help and errors**. The packaged engine displays help and invalid argument messages again. It includes Pygments for Typer’s formatting, and the Mac build checks that help opens before packaging.
+- **Whisker in Finder**. The Mac app now declares its executable, app type, icon and version in the bundle so Finder can show the Whisker icon and the correct version in Get Info.
+
 ## [0.20.1] - 2026-12-11
 
 ### Removed

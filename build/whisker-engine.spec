@@ -198,7 +198,6 @@ a = Analysis(
         "botocore",
         "psycopg",
         "psycopg_binary",
-        "pygments",
         "setuptools",
         "procrastinate",
     ],

@@ -57,6 +57,7 @@ if [[ "$SKIP_ENGINE" -eq 0 ]]; then
     exit 1
   fi
   chmod +x "$ENGINE_BIN"
+  "$ENGINE_BIN" --help >/dev/null
   echo "[whisker] engine bundle: $(du -sh "$ENGINE_DIR" | cut -f1)"
 fi
 
@@ -80,6 +81,12 @@ fi
 TMP_BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_BUILD_DIR"' EXIT
 
+# Velopack copies a custom plist verbatim, including the Finder version and icon.
+PLIST="$TMP_BUILD_DIR/Info.plist"
+cp "$SCRIPT_DIR/Info.plist" "$PLIST"
+plutil -insert CFBundleShortVersionString -string "${VERSION%%[-+]*}" "$PLIST"
+plutil -insert CFBundleVersion -string "${VERSION%%[-+]*}" "$PLIST"
+
 # Generate a macOS .icns bundle from Assets/icon.png using built-in sips + iconutil.
 ICON_PNG="$SCRIPT_DIR/Assets/icon.png"
 ICNS_PATH="$TMP_BUILD_DIR/whisker-build.icns"
@@ -93,6 +100,7 @@ if [[ -f "$ICON_PNG" ]] && command -v sips >/dev/null && command -v iconutil >/d
     sips -z "$dbl" "$dbl" "$ICON_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
   done
   iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
+  plutil -insert CFBundleIconFile -string "${ICNS_PATH##*/}" "$PLIST"
   ICON_ARGS=(--icon "$ICNS_PATH")
 fi
 
@@ -106,7 +114,7 @@ vpk pack \
   --outputDir "$RELEASE_DIR" \
   --channel "$CHANNEL" \
   --delta BestSize \
-  --plist "$SCRIPT_DIR/Info.plist" \
+  --plist "$PLIST" \
   ${ICON_ARGS[@]+"${ICON_ARGS[@]}"}
 
 echo "[whisker] macOS release pack ready at $RELEASE_DIR"

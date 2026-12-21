@@ -87,22 +87,12 @@ cp "$SCRIPT_DIR/Info.plist" "$PLIST"
 plutil -insert CFBundleShortVersionString -string "${VERSION%%[-+]*}" "$PLIST"
 plutil -insert CFBundleVersion -string "${VERSION%%[-+]*}" "$PLIST"
 
-# Generate a macOS .icns bundle from Assets/icon.png using built-in sips + iconutil.
-ICON_PNG="$SCRIPT_DIR/Assets/icon.png"
-ICNS_PATH="$TMP_BUILD_DIR/whisker-build.icns"
-ICON_ARGS=()
-if [[ -f "$ICON_PNG" ]] && command -v sips >/dev/null && command -v iconutil >/dev/null; then
-  ICONSET_DIR="$TMP_BUILD_DIR/Whisker.iconset"
-  mkdir -p "$ICONSET_DIR"
-  for sz in 16 32 128 256 512; do
-    sips -z "$sz" "$sz" "$ICON_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
-    dbl=$((sz * 2))
-    sips -z "$dbl" "$dbl" "$ICON_PNG" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
-  done
-  iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
-  plutil -insert CFBundleIconFile -string "${ICNS_PATH##*/}" "$PLIST"
-  ICON_ARGS=(--icon "$ICNS_PATH")
-fi
+ICONSET_DIR="$TMP_BUILD_DIR/Whisker.iconset"
+ICNS_PATH="$TMP_BUILD_DIR/Whisker.icns"
+mkdir -p "$ICONSET_DIR"
+swift "$SCRIPT_DIR/build-icon-macos.swift" "$REPO_ROOT/frontend/public/favicon.svg" "$ICONSET_DIR"
+iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
+plutil -insert CFBundleIconFile -string "${ICNS_PATH##*/}" "$PLIST"
 
 mkdir -p "$RELEASE_DIR"
 vpk pack \
@@ -115,6 +105,6 @@ vpk pack \
   --channel "$CHANNEL" \
   --delta BestSize \
   --plist "$PLIST" \
-  ${ICON_ARGS[@]+"${ICON_ARGS[@]}"}
+  --icon "$ICNS_PATH"
 
 echo "[whisker] macOS release pack ready at $RELEASE_DIR"

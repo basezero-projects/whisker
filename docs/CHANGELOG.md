@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1] - 2026-12-21
+
+### Fixed
+- **Mac app name**. The application menu now says Whisker and includes About Whisker and Settings. About shows the installed version and app icon.
+- **Mac app icon**. The Dock and Finder show the white Whisker mark on a charcoal tile. The Mac build renders the shared vector logo at each icon size.
+- **One Mac title bar**. History sits beside the native window controls. The logo, queue, Studio, Settings, updates and keyboard shortcuts share the same row. Drag empty space to move the window or double-click to zoom.
+
 ## [0.21.0] - 2026-12-21
 
 ### Added

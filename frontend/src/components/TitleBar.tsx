@@ -32,17 +32,17 @@ export function TitleBar({
 }: Props) {
   const inDesktopHost = updater?.inDesktopHost ?? getDesktopHost() !== null;
 
-  // Window-control routing to the Avalonia host via WebMessageReceived.
-  // On macOS, the native title bar handles drag and window buttons.
+  const macToolbar = isMac && inDesktopHost;
+
   const startDrag = (e: React.MouseEvent) => {
-    if (isMac || !inDesktopHost) return;
-    if (e.button !== 0) return;
+    if (!inDesktopHost) return;
+    if (e.button !== 0 || (macToolbar && e.detail > 1)) return;
     if ((e.target as HTMLElement).closest("button")) return;
     postToHost("drag");
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
-    if (isMac || !inDesktopHost) return;
+    if (!inDesktopHost) return;
     if ((e.target as HTMLElement).closest("button")) return;
     postToHost("toggle-maximize");
   };
@@ -74,13 +74,16 @@ export function TitleBar({
     <div
       onMouseDown={startDrag}
       onDoubleClick={handleDoubleClick}
-      className="shrink-0 flex items-center h-8 select-none relative z-50 bg-bg-base border-b border-border-hairline"
+      className={`shrink-0 flex items-center select-none relative z-50 bg-bg-base border-b border-border-hairline ${
+        macToolbar ? "h-[29px] [&_.titlebar-btn]:max-h-7" : "h-8"
+      }`}
     >
       {/* The two sides split the leftover width evenly, which keeps the logo centered
           on the window. When the right side needs more than half (narrow windows, the
           queue badge), it takes the room and the logo moves left instead of sitting on
           the Studio button. */}
       <div className="flex flex-1 items-center">
+        {macToolbar && <span aria-hidden className="w-[76px] shrink-0" />}
         {onToggleSidebar && (
           <button
             type="button"
@@ -98,7 +101,7 @@ export function TitleBar({
         <img
           src="/favicon.svg"
           alt="Whisker"
-          className="w-5 h-5"
+          className={macToolbar ? "w-6 h-6" : "w-5 h-5"}
           draggable={false}
         />
         {pendingCount > 0 && (
@@ -121,7 +124,7 @@ export function TitleBar({
               ) : (
                 <Download className="h-3 w-3" />
               )}
-              {updateLabel}
+              <span className={macToolbar ? "max-[760px]:sr-only" : undefined}>{updateLabel}</span>
             </button>
           )}
           <button
@@ -134,10 +137,10 @@ export function TitleBar({
             title="Open Studio"
           >
             <AudioLines className="h-3.5 w-3.5" />
-            Studio
+            <span className={macToolbar ? "max-[620px]:sr-only" : undefined}>Studio</span>
           </button>
         </div>
-        <div className="flex items-center">
+        <div className={macToolbar ? "flex items-center pr-2" : "flex items-center"}>
           <button
             type="button"
             onClick={onOpenSettings}

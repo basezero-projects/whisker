@@ -30,13 +30,9 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
-        // On macOS, use the native title bar (native traffic lights, drag, zoom,
-        // and fullscreen). On Windows, keep the borderless extended title bar
-        // driven by the React TitleBar bridge.
+        // The native buttons sit 14 pt from the top. Match the toolbar plus its divider.
         if (OperatingSystem.IsMacOS())
-        {
-            ExtendClientAreaToDecorationsHint = false;
-        }
+            ExtendClientAreaTitleBarHeightHint = 29;
 
         _updates = new UpdateService(() => Dispatcher.UIThread.Post(Close));
         _updates.StateChanged += PushUpdateStateToWebView;
@@ -198,6 +194,14 @@ public partial class MainWindow : Window
         OpenExternalUri(e.Request);
     }
 
+    internal async Task OpenSettingsAsync()
+    {
+        if (_closed || _webView is null) return;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        await _webView.InvokeScript("window.dispatchEvent(new Event('whisker:settings'))");
+    }
+
     private void OnWebViewNavigationCompleted(object? sender, WebViewNavigationCompletedEventArgs e)
     {
         PushUpdateStateToWebView(_updates.CurrentState);
@@ -296,9 +300,12 @@ public partial class MainWindow : Window
                             WindowState = WindowState.Minimized;
                             break;
                         case "toggle-maximize":
-                            WindowState = WindowState == WindowState.Maximized
-                                ? WindowState.Normal
-                                : WindowState.Maximized;
+                            if (OperatingSystem.IsMacOS())
+                                MacWindow.Zoom(this);
+                            else
+                                WindowState = WindowState == WindowState.Maximized
+                                    ? WindowState.Normal
+                                    : WindowState.Maximized;
                             break;
                         case "set-title":
                             if (root.TryGetProperty("title", out var titleEl)
@@ -341,13 +348,13 @@ public partial class MainWindow : Window
         });
     }
 
-    /// <summary>
-    /// Releases the WebView's pending mouse capture, then posts
-    /// WM_NCLBUTTONDOWN with HTCAPTION and the current cursor position so
-    /// Windows starts a system-level move-drag from where the user clicked.
-    /// </summary>
     private void StartNativeDrag()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            MacWindow.Drag(this);
+            return;
+        }
         if (!OperatingSystem.IsWindows()) return;
         var handle = TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (handle == IntPtr.Zero) return;

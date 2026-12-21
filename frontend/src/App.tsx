@@ -22,6 +22,7 @@ import { useSidebarWidth } from "@/hooks/useSidebarWidth";
 import { useSidebarPinned } from "@/hooks/useSidebarPinned";
 import { useWindowTitle } from "@/hooks/useWindowTitle";
 import { useKeyboardShortcut } from "@/hooks/useKeyboard";
+import { isMac } from "@/lib/platform";
 import { useUpdater } from "@/hooks/useUpdater";
 import { api } from "@/lib/api";
 
@@ -341,6 +342,20 @@ export default function App() {
     setTimeout(focus, delay);
   };
 
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+
+  useEffect(() => {
+    window.addEventListener("whisker:settings", openSettings);
+    return () => window.removeEventListener("whisker:settings", openSettings);
+  }, [openSettings]);
+
+  // WKWebView can receive the key while a text field has focus.
+  useKeyboardShortcut("mod+,", (e) => {
+    if (!e.metaKey) return;
+    e.preventDefault();
+    openSettings();
+  }, { enabled: isMac && updater.inDesktopHost, allowInInput: true });
+
   useKeyboardShortcut("mod+k", (e) => {
     e.preventDefault();
     focusAfterLeavingStudio(() => urlBarRef.current?.focus());
@@ -421,7 +436,7 @@ export default function App() {
         onToggleSidebar={studioOpen ? undefined : toggleSidebar}
         onQueueClick={handleQueueClick}
         onOpenHelp={() => setHelpOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={openSettings}
         onOpenStudio={() => setStudioOpen((open) => !open)}
         studioActive={studioOpen}
         updater={updater}

@@ -193,7 +193,7 @@ backend/.venv/bin/python -m PyInstaller --noconfirm \
   build/whisker-engine.spec
 ```
 
-2. Package the macOS `.pkg` and `-Portable.zip` with Velopack (`dotnet tool install --global vpk`):
+2. Package the macOS `.pkg` and `-Portable.zip` with Velopack (`dotnet tool install --global vpk`). The build uses Swift from the Xcode Command Line Tools and `iconutil` to render the Mac icon from `frontend/public/favicon.svg`.
 
 ```bash
 bash desktop/build-release-macos.sh

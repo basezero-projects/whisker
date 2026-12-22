@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.21.2] - 2026-12-22
+
+### Security
+- **Transcript downloads**. Download > PDF (.pdf) still includes timestamps when available and page numbers on every page. Whisker now uses jsPDF 4.2.1 for PDF exports and Vite 6.4.6 to build the interface. These updates and the refreshed dependency lockfile resolve the 12 findings reported by npm.
+
 ## [0.21.1] - 2026-12-21
 
 ### Fixed

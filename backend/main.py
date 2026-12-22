@@ -983,7 +983,7 @@ def about_info():
     """Public version and project links. Used as the desktop readiness probe
     and for checking a self-hosted engine (no auth required)."""
     payload: dict = {
-        "version": "0.21.1",
+        "version": "0.21.2",
         "links": {
             "github": "https://github.com/basezero-projects/whisker",
             "docs": "https://github.com/basezero-projects/whisker#readme",

@@ -88,7 +88,7 @@ flowchart LR
 ```
 
 - `desktop/`: Avalonia 12 + .NET 10 + Velopack desktop shell (Windows and macOS) hosting the UI in WebView2 / WKWebView and managing the Python engine sidecar.
-- `frontend/`: React 18 + Vite 5 + Tailwind CSS 4 UI, bundled into `frontend/dist/` and served by FastAPI.
+- `frontend/`: React 18 + Vite 6 + Tailwind CSS 4 UI, bundled into `frontend/dist/` and served by FastAPI.
 - `backend/`: Python 3.11+ FastAPI engine (`mlx-audio` on supported Macs, `faster-whisper`, `yt-dlp`, SQLAlchemy 2.0 + Alembic + SQLite FTS5), CLI (`backend.cli`), and MCP server (`backend.mcp_server`).
 - `build/`: PyInstaller spec (`build/whisker-engine.spec`) for packaging the standalone `whisker-engine.exe` sidecar.
 - `Dockerfile` and `docker-compose.yml`: Single-container self-hosted build (React UI + FastAPI engine + SQLite with persistent volumes).

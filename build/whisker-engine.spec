@@ -5,7 +5,8 @@ Produces a directory bundle under build/_pyinstaller-dist/whisker-engine/
 containing whisker-engine(.exe) and _internal/. The Avalonia shell spawns it as
 `whisker-engine serve --host 127.0.0.1 --port <port> --parent-pid <pid> --watch-stdin`
 (see desktop/Services/EngineProcess.cs), and the release build scripts copy the
-entire directory into publish/Resources/engine/.
+entire directory into Resources/engine/ under the Windows publish directory
+or the Mac app bundle’s Contents directory.
 
 Run from the project root. The --distpath is NOT optional: without it PyInstaller
 writes to ./dist and the release scripts fail with "Engine binary missing".

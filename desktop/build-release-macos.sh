@@ -8,7 +8,7 @@
 #
 # Usage:
 #   bash desktop/build-release-macos.sh
-#   bash desktop/build-release-macos.sh --version 0.19.3 --rid osx-arm64
+#   bash desktop/build-release-macos.sh --prepare-only  # stage the app for signing
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,6 +22,9 @@ RID="osx-arm64"
 CHANNEL="osx"
 VERSION=""
 SKIP_ENGINE=0
+PREPARE_ONLY=0
+APP_DIR="$PUBLISH_DIR/Whisker.app"
+RESOURCES="$APP_DIR/Contents/Resources"
 
 require_arg() {
   if [[ $# -lt 2 ]]; then
@@ -36,6 +39,7 @@ while [[ $# -gt 0 ]]; do
     --rid) require_arg "$@"; RID="$2"; shift 2 ;;
     --channel) require_arg "$@"; CHANNEL="$2"; shift 2 ;;
     --output-dir) require_arg "$@"; RELEASE_DIR="$2"; shift 2 ;;
+    --prepare-only) PREPARE_ONLY=1; shift ;;
     --skip-engine) SKIP_ENGINE=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -70,41 +74,47 @@ dotnet publish "$CSPROJ" \
   -p:DebugType=None \
   -p:DebugSymbols=false \
   -p:Version="$VERSION" \
-  -o "$PUBLISH_DIR"
+  -o "$APP_DIR/Contents/MacOS"
+
+# Keep Python package data out of the directory macOS validates as nested code.
+mkdir -p "$RESOURCES"
 
 if [[ "$SKIP_ENGINE" -eq 0 ]]; then
-  mkdir -p "$PUBLISH_DIR/Resources/engine"
-  cp -R "$ENGINE_DIR/." "$PUBLISH_DIR/Resources/engine/"
-  chmod +x "$PUBLISH_DIR/Resources/engine/whisker-engine"
+  mkdir -p "$RESOURCES/engine"
+  cp -R "$ENGINE_DIR/." "$RESOURCES/engine/"
+  chmod +x "$RESOURCES/engine/whisker-engine"
 fi
 
 TMP_BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_BUILD_DIR"' EXIT
 
-# Velopack copies a custom plist verbatim, including the Finder version and icon.
-PLIST="$TMP_BUILD_DIR/Info.plist"
+PLIST="$APP_DIR/Contents/Info.plist"
 cp "$SCRIPT_DIR/Info.plist" "$PLIST"
 plutil -insert CFBundleShortVersionString -string "${VERSION%%[-+]*}" "$PLIST"
 plutil -insert CFBundleVersion -string "${VERSION%%[-+]*}" "$PLIST"
 
 ICONSET_DIR="$TMP_BUILD_DIR/Whisker.iconset"
-ICNS_PATH="$TMP_BUILD_DIR/Whisker.icns"
+ICNS_PATH="$RESOURCES/Whisker.icns"
 mkdir -p "$ICONSET_DIR"
 swift "$SCRIPT_DIR/build-icon-macos.swift" "$REPO_ROOT/frontend/public/favicon.svg" "$ICONSET_DIR"
 iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
 plutil -insert CFBundleIconFile -string "${ICNS_PATH##*/}" "$PLIST"
+
+plutil -lint "$PLIST"
+if [[ "$PREPARE_ONLY" -eq 1 ]]; then
+  echo "[whisker] staged $APP_DIR for signing"
+  exit 0
+fi
 
 mkdir -p "$RELEASE_DIR"
 vpk pack \
   --packId Whisker \
   --packTitle "Whisker" \
   --packVersion "$VERSION" \
-  --packDir "$PUBLISH_DIR" \
+  --packDir "$APP_DIR" \
   --mainExe Whisker \
   --outputDir "$RELEASE_DIR" \
   --channel "$CHANNEL" \
-  --delta BestSize \
-  --plist "$PLIST" \
-  --icon "$ICNS_PATH"
+  --delta BestSize
 
 echo "[whisker] macOS release pack ready at $RELEASE_DIR"

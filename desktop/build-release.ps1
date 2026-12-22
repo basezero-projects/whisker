@@ -28,6 +28,7 @@ param(
     [string]$ReleaseDir = "$PSScriptRoot/Releases",
     [string]$PublishDir = "$PSScriptRoot/publish",
     [switch]$SkipEngine,
+    [switch]$PrepareOnly,
     # With PyInstaller --onedir, individual files stay small so Velopack's zstd
     # delta differ works cleanly across engine rebuilds.
     [ValidateSet("None", "BestSpeed", "BestSize")]
@@ -83,6 +84,11 @@ if (-not $SkipEngine) {
     Write-Host "[whisker] copied engine bundle into $engineTargetDir" -ForegroundColor DarkGray
 }
 
+if ($PrepareOnly) {
+    Write-Host "[whisker] staged $PublishDir for signing"
+    return
+}
+
 # 4. vpk pack
 if (-not (Test-Path $ReleaseDir)) { New-Item -ItemType Directory -Path $ReleaseDir | Out-Null }
 Write-Host "[whisker] vpk pack -> $ReleaseDir" -ForegroundColor Cyan
@@ -114,4 +120,3 @@ vpk @vpkArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack failed" }
 
 Write-Host "[whisker] release pack ready at $ReleaseDir" -ForegroundColor Green
-Write-Host "[whisker] upload Setup.exe + releases.win.json + assets.win.json + *.nupkg to GitHub releases tag v$Version" -ForegroundColor Green

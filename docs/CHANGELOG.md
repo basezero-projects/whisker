@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.21.3] - 2026-12-22
+
+### Changed
+- **Desktop installation**. The Windows installer and app can now carry verified publisher signatures. On Apple Silicon, signed builds use a notarized disk image. Drag Whisker to Applications to install it. The app keeps its transcription engine in Contents/Resources so macOS can verify the bundle.
+
 ## [0.21.2] - 2026-12-22
 
 ### Security

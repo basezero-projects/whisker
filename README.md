@@ -39,7 +39,7 @@ Grab the latest prebuilt desktop installer from [GitHub Releases](https://github
 | Platform | Download | Notes |
 | :--- | :--- | :--- |
 | **Windows (x64)** | `Whisker-win-Setup.exe` | Includes CUDA runtime for NVIDIA GPUs and falls back to CPU `int8` automatically. |
-| **macOS (Apple Silicon)** | `Whisker-osx-Setup.pkg` or `Whisker-osx-Portable.zip` | Version 0.21.0 adds Apple GPU support. Choose a model and device in Settings. For an unsigned build, right-click the app and choose Open. |
+| **macOS (Apple Silicon)** | `Whisker-osx-Portable.zip` or the disk image when available | Drag Whisker into Applications. Choose a model and device in Settings. Older releases may include a .pkg instead. |
 
 **Runtime prerequisites on your machine:** `ffmpeg` and `node` on `PATH` (for media handling and `yt-dlp` video extraction).
 
@@ -193,15 +193,17 @@ backend/.venv/bin/python -m PyInstaller --noconfirm \
   build/whisker-engine.spec
 ```
 
-2. Package the macOS `.pkg` and `-Portable.zip` with Velopack (`dotnet tool install --global vpk`). The build uses Swift from the Xcode Command Line Tools and `iconutil` to render the Mac icon from `frontend/public/favicon.svg`.
+2. Package the macOS `.pkg` and `-Portable.zip` locally with Velopack (`dotnet tool install --global vpk --version 0.0.1298`). The build uses Swift from the Xcode Command Line Tools and `iconutil` to render the Mac icon from `frontend/public/favicon.svg`.
 
 ```bash
 bash desktop/build-release-macos.sh
 ```
 
-### Publishing a new release
+### Signing desktop builds
 
-Pushing a tag (`git tag v0.19.0 && git push origin v0.19.0`) triggers `.github/workflows/release.yml`, which builds both Windows and macOS Velopack packages and publishes them to GitHub Releases. Every installed copy of Whisker picks up the update wirelessly.
+Use `-PrepareOnly` on Windows or `--prepare-only` on macOS to stop before packaging. Windows stages the shell and engine under `desktop/publish/`. On Mac the app is `desktop/publish-macos/Whisker.app`, with the engine under `Contents/Resources/engine/`.
+
+Official signing runs manually in a private Azure DevOps project against a reviewed commit on `main`. The Windows PC uses Microsoft Artifact Signing. The MacBook uses Developer ID and Apple notarization for the app and disk image. Local development builds need no signing credentials. GitHub Actions is disabled. Publishing a GitHub release is a separate manual step.
 
 ## Self-host with Docker
 

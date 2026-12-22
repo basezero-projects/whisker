@@ -295,8 +295,9 @@ public sealed class EngineProcess : IDisposable
         var baseDir = AppContext.BaseDirectory;
         string[] packagedCandidates =
         {
-            // Packaged install: Velopack bundles the --onedir engine under Resources/engine/.
-            Path.Combine(baseDir, "Resources", "engine", exeName),
+            // In a Mac bundle the executable lives in Contents/MacOS, beside Resources.
+            Path.Combine(OperatingSystem.IsMacOS() ? Path.Combine(baseDir, "..") : baseDir,
+                "Resources", "engine", exeName),
             Path.Combine(baseDir, exeName),
             Path.Combine(baseDir, "engine", exeName),
         };
